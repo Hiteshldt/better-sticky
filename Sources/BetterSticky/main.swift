@@ -1,0 +1,7 @@
+import AppKit
+
+let app = NSApplication.shared
+let appController = AppController()
+app.delegate = appController
+app.setActivationPolicy(.accessory)
+app.run()

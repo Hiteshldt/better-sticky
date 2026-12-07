@@ -1,0 +1,64 @@
+#!/bin/zsh
+# Builds dist/Better Sticky.app.  `zsh scripts/build-app.sh --install` also puts it in /Applications and opens it.
+set -euo pipefail
+cd "${0:A:h:h}"
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
+swift build --disable-sandbox -c release
+
+NAME="Better Sticky"
+BUNDLE_ID="local.better.sticky"
+APP="$PWD/dist/$NAME.app"
+# When installing, assemble where Spotlight never looks (.noindex) so the temporary copy isn't listed twice.
+if [[ "${1:-}" == "--install" ]]; then APP="$PWD/.build/install.noindex/$NAME.app"; fi
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# Replace the binary atomically so a copy that's still running isn't corrupted mid-flight.
+cp .build/release/BetterSticky "$APP/Contents/MacOS/BetterSticky.new"
+mv -f "$APP/Contents/MacOS/BetterSticky.new" "$APP/Contents/MacOS/BetterSticky"
+
+rm -rf .build/BetterSticky.iconset
+swift scripts/make-icon.swift "$PWD/.build/BetterSticky.iconset"
+iconutil -c icns .build/BetterSticky.iconset -o "$APP/Contents/Resources/BetterSticky.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>$NAME</string>
+<key>CFBundleDisplayName</key><string>$NAME</string>
+<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+<key>CFBundleExecutable</key><string>BetterSticky</string>
+<key>CFBundleIconFile</key><string>BetterSticky</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHumanReadableCopyright</key><string>Free and open source (MIT)</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Better Sticky saves backups and exports to the folder you pick.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Better Sticky saves backups and exports to the folder you pick.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Better Sticky saves backups and exports to the folder you pick.</string>
+<key>NSFileProviderDomainUsageDescription</key><string>Better Sticky copies its daily backup into the cloud folder you choose (iCloud Drive, Google Drive, OneDrive or Dropbox).</string>
+</dict></plist>
+PLIST
+
+# Sign with a local Apple Development identity when there is one, so macOS keeps the login item
+# across updates. Without one, sign ad hoc.
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ { print $2; exit }')
+codesign --force --sign "${IDENTITY:--}" "$APP"
+echo "Built: $APP"
+
+if [[ "${1:-}" == "--install" ]]; then
+  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+  sleep 1
+  rm -rf "/Applications/$NAME.app.new"
+  ditto "$APP" "/Applications/$NAME.app.new"
+  rm -rf "/Applications/$NAME.app"
+  mv "/Applications/$NAME.app.new" "/Applications/$NAME.app"
+  rm -rf "$APP"
+  echo "Installed: /Applications/$NAME.app"
+  open "/Applications/$NAME.app"
+fi

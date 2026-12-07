@@ -1,0 +1,59 @@
+# Better Sticky
+
+Simple sticky notes for Mac that stay on top, even over full-screen apps.
+Put a note anywhere, or tuck it into the side of the screen, and it stays there, restarts included.
+
+[![Support on Ko-fi](https://img.shields.io/badge/♥%20Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/hiteshgupta)
+
+Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothing leaves your Mac.
+
+## What it does
+
+- **Always on top.** Notes float above every window and every desktop, full-screen apps too. Use the pin to turn this off for one note.
+- **Docks to the side.** Drag a note against the left or right edge of the screen and it becomes a slim tab. Hover over the tab (or click it, your choice) and the note slides out. Move away and it slides back. Drag the tab up and down the edge, or pull it out to free the note.
+- **Stays where you put it.** Position, size, colour, folded and docked state all come back after quitting or restarting the Mac. "Open at login" is on by default.
+- **Fold.** Double-click the top bar to fold a note down to its title.
+- **Checklists and lists.** Type `[] ` for a checklist (click the box to tick it), `- ` for bullets, `1. ` for numbered lists, and `#` for headings. The first line is the title, and links can be clicked.
+- **Colours.** Yellow, orange, pink, purple, blue, green and grey, in light and dark mode.
+- **Hide from screen sharing.** You can keep a single note out of screenshots and shared screens.
+- **Arrange.** Stack or tile every note from the menu bar.
+- **Recently Deleted.** Deleted notes stay there for 30 days.
+- **Menu bar only.** There's no Dock icon, and every note is listed in the menu bar menu, including closed ones.
+
+## Backups
+
+- **Every day:** a copy of all notes is saved to `~/Library/Application Support/Better Sticky/Backups`. The last 30 days are kept, and you can change that.
+- **Cloud copy:** each backup can also go to iCloud Drive, Google Drive, OneDrive, Dropbox, or any folder you pick.
+- **Restore:** pick any backup in **Settings › Backups**. Your current notes are saved first, so you can always switch back.
+- **Export:** save all your notes as Markdown files, one file per note.
+- **Damaged files:** if the notes file is ever damaged, it is set aside, never overwritten, and the last good copy loads instead.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| ⇧⌘N | New note, from any app (can be changed in Settings) |
+| ⇧⌘H | Show or hide all notes, from any app (can be changed in Settings) |
+| ⌘L | Turn the selected lines into a checklist |
+| ⌘W | Close the note (reopen it from the menu bar) |
+| Double-click top bar | Fold or unfold |
+
+## Install
+
+Download the latest release, or build it yourself (macOS 14 or later, Xcode command line tools):
+
+```bash
+zsh scripts/build-app.sh --install
+```
+
+This builds `Better Sticky.app`, copies it to `/Applications` and opens it. Without `--install`, the app is built into `dist/`.
+
+Run the tests with `swift test`.
+
+## Support
+
+If Better Sticky helps you, you can [buy me a coffee](https://ko-fi.com/hiteshgupta). Every feature stays free.
+
+## License
+
+MIT

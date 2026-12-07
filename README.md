@@ -40,7 +40,10 @@ Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothi
 
 ## Install
 
-Download the latest release, or build it yourself (macOS 14 or later, Xcode command line tools):
+[Download the latest release](https://github.com/Hiteshldt/better-sticky/releases/latest), unzip it, and move **Better Sticky** to Applications.
+The app isn't notarized yet, so the first time macOS may say it can't check it. Open **System Settings › Privacy & Security** and click **Open Anyway** (you only need to do this once).
+
+Or build it yourself (macOS 14 or later, Xcode command line tools):
 
 ```bash
 zsh scripts/build-app.sh --install

@@ -63,7 +63,7 @@ Or build it yourself (macOS 14 or later, Xcode command line tools):
 zsh scripts/build-app.sh --install
 ```
 
-This builds `Better Sticky.app`, copies it to `/Applications` and opens it. Without `--install`, the app is built into `dist/`.
+This builds `Better Sticky.app`, copies it to `/Applications` and opens it. Without `--install`, it makes the release zip in `dist/`.
 
 Run the tests with `swift test`.
 

@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds dist/Better Sticky.app.  `zsh scripts/build-app.sh --install` also puts it in /Applications and opens it.
+# Builds Better Sticky.app and zips it to dist/Better-Sticky-<version>.zip for a release.
+# `zsh scripts/build-app.sh --install` puts it in /Applications and opens it instead.
 set -euo pipefail
 cd "${0:A:h:h}"
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
@@ -8,9 +9,11 @@ swift build --disable-sandbox -c release
 
 NAME="Better Sticky"
 BUNDLE_ID="local.better.sticky"
-APP="$PWD/dist/$NAME.app"
-# When installing, assemble where Spotlight never looks (.noindex) so the temporary copy isn't listed twice.
-if [[ "${1:-}" == "--install" ]]; then APP="$PWD/.build/install.noindex/$NAME.app"; fi
+VERSION="1.2.0"
+BUILD="4"
+# Assemble where Spotlight never looks (.noindex), so a build copy is never listed beside the installed app.
+APP="$PWD/.build/app.noindex/$NAME.app"
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Replace the binary atomically so a copy that's still running isn't corrupted mid-flight.
 cp .build/release/BetterSticky "$APP/Contents/MacOS/BetterSticky.new"
@@ -30,8 +33,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>BetterSticky</string>
 <key>CFBundleIconFile</key><string>BetterSticky</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>$VERSION</string>
+<key>CFBundleVersion</key><string>$BUILD</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
@@ -61,4 +64,11 @@ if [[ "${1:-}" == "--install" ]]; then
   rm -rf "$APP"
   echo "Installed: /Applications/$NAME.app"
   open "/Applications/$NAME.app"
+else
+  mkdir -p dist
+  ZIP="$PWD/dist/Better-Sticky-$VERSION.zip"
+  rm -f "$ZIP"
+  ditto -c -k --keepParent "$APP" "$ZIP"
+  rm -rf "$APP"
+  echo "Zipped: $ZIP"
 fi

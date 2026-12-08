@@ -75,7 +75,7 @@ class FilledView: NSView {
     }
 }
 
-final class HeaderButton: NSButton {
+class HeaderButton: NSButton {
     private var hovering = false { didSet { updateHighlight() } }
 
     init(symbol: String, tip: String, target: AnyObject, action: Selector, pointSize: CGFloat = 11) {
@@ -119,9 +119,33 @@ final class HeaderButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The colour dot: click for colours, or grab it and the note shrinks to its tab, ready to drop on a screen edge.
+final class ColorDotButton: HeaderButton {
+    weak var controller: NoteController?
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        let start = NSEvent.mouseLocation
+        var grabbed = false
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let p = NSEvent.mouseLocation
+            if next.type == .leftMouseUp {
+                if grabbed { controller?.endDrag(at: p) } else { sendAction(action, to: target) }
+                return
+            }
+            if grabbed {
+                controller?.continueDrag(at: p)
+            } else if hypot(p.x - start.x, p.y - start.y) >= 4 {
+                grabbed = true
+                controller?.beginChipDrag(at: p)
+            }
+        }
+    }
+}
+
 /// The note's top bar: drag handle, double-click to fold, and the controls that appear on hover.
 final class NoteHeaderView: FilledView {
-    weak var controller: NoteController?
+    weak var controller: NoteController? { didSet { colorButton.controller = controller } }
 
     var color: NoteColor = .yellow {
         didSet { fill = color.header; colorButton.contentTintColor = color.swatch }
@@ -143,7 +167,7 @@ final class NoteHeaderView: FilledView {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let progressLabel = NSTextField(labelWithString: "")
-    private lazy var colorButton = HeaderButton(symbol: "circle.fill", tip: "Colour", target: self, action: #selector(colorTapped(_:)), pointSize: 10)
+    private lazy var colorButton = ColorDotButton(symbol: "circle.fill", tip: "Click for colours. Drag to tuck the note into a screen edge.", target: self, action: #selector(colorTapped(_:)), pointSize: 10)
     private lazy var addButton = HeaderButton(symbol: "plus", tip: "New tab or note, or open another note", target: self, action: #selector(addTapped(_:)))
     private lazy var pinButton = HeaderButton(symbol: "pin.fill", tip: "Floating on top", target: self, action: #selector(pinTapped))
     private lazy var collapseButton = HeaderButton(symbol: "chevron.up", tip: "Fold", target: self, action: #selector(collapseTapped))
@@ -388,6 +412,15 @@ final class PageBarView: NSView {
             dragging = i
         case nil:
             if event.clickCount == 2 { controller?.newPage() }
+        }
+    }
+
+    // Middle-click closes a tab, as in a browser.
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { return super.otherMouseUp(with: event) }
+        switch spot(at: convert(event.locationInWindow, from: nil)) {
+        case .page(let i)?, .close(let i)?: controller?.closePage(i)
+        default: break
         }
     }
 
@@ -694,5 +727,61 @@ final class NoteRootView: FilledView {
         hovering = on
         card.header.setHover(on)
         Motion.fade([card.grip], to: on ? 1 : 0, duration: 0.15)
+    }
+}
+
+/// Shows where a dragged note will dock if it's let go now: a ghost of its tab on the screen edge.
+final class DockPreview {
+    private var panel: NSPanel?
+    private(set) var frame: NSRect?
+
+    func show(_ frame: NSRect, edge: DockEdge, color: NoteColor, level: NSWindow.Level) {
+        let panel = self.panel ?? make()
+        let view = panel.contentView as! FilledView
+        view.fill = color.swatch.withAlphaComponent(0.55)
+        view.layer?.maskedCorners = edge == .left ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner] : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        panel.level = level
+        if self.frame == nil {
+            panel.setFrame(frame, display: true)
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            Motion.fade(panel, to: 1, duration: 0.12)
+        } else if self.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
+        self.frame = frame
+    }
+
+    func hide() {
+        guard frame != nil, let panel else { return }
+        frame = nil
+        Motion.fade(panel, to: 0, duration: 0.12) { [weak self] in
+            if self?.frame == nil { panel.orderOut(nil) }
+        }
+    }
+
+    func close() {
+        frame = nil
+        panel?.orderOut(nil)
+        panel?.close()
+        panel = nil
+    }
+
+    private func make() -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: DockGeometry.tabSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        let view = FilledView(frame: panel.contentLayoutRect)
+        view.layer?.cornerRadius = 8
+        view.layer?.cornerCurve = .continuous
+        view.autoresizingMask = [.width, .height]
+        panel.contentView = view
+        self.panel = panel
+        return panel
     }
 }

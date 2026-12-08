@@ -14,6 +14,12 @@ final class NotePanel: NSPanel {
             controller.cyclePage(event.modifierFlags.contains(.shift) ? -1 : 1)
             return
         }
+        // Esc tucks a note that slid out of the screen edge back in.
+        if event.type == .keyDown, event.keyCode == 53, event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+           let controller, controller.peeking, (firstResponder as? NSTextView)?.hasMarkedText() != true {
+            controller.retract(force: true)
+            return
+        }
         super.sendEvent(event)
     }
 
@@ -31,7 +37,12 @@ final class NotePanel: NSPanel {
                 if let undo = firstResponder?.undoManager, undo.canUndo { undo.undo() }
                 return true
             case "w":
-                controller?.close()
+                // ⌘W closes the tab, as in a browser; the last tab closes the note.
+                if let controller, controller.note.pages.count > 1 {
+                    controller.closePage(controller.note.current)
+                } else {
+                    controller?.close()
+                }
                 return true
             case "n":
                 AppController.shared?.newNote()
@@ -60,8 +71,18 @@ final class NotePanel: NSPanel {
             case "[", "{":
                 controller?.cyclePage(-1)
                 return true
+            case "t":
+                controller?.reopenClosedPage()
+                return true
+            case "w":
+                controller?.close()
+                return true
             default: break
             }
+        } else if flags == [.command, .option], event.keyCode == 123 || event.keyCode == 124 {
+            // ⌥⌘← and ⌥⌘→, as in Chrome.
+            controller?.cyclePage(event.keyCode == 124 ? 1 : -1)
+            return true
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -83,7 +104,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// False while fading out, so a fade that finishes late doesn't hide a note that was shown again.
     private var wantsVisible = false
 
-    private enum DragMode { case none, free, tab }
+    private enum DragMode { case none, free, tab, chip }
     private var dragMode: DragMode = .none
     private var dragStartMouse = NSPoint.zero
     private var dragStartFrame = NSRect.zero
@@ -91,6 +112,9 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var dragDimmed = false
     private var resizeStartMouse = NSPoint.zero
     private var resizeStartFrame = NSRect.zero
+    private let preview = DockPreview()
+    /// Tabs closed with writing in them, newest last, for ⇧⌘T. `trashID` is the copy kept in Recently Deleted.
+    private var closedPages: [(page: NotePage, index: Int, trashID: UUID?)] = []
     private var hoverWork: DispatchWorkItem?
     private var peekTimer: Timer?
     private var outsideSince: Date?
@@ -199,6 +223,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func teardown(animated: Bool = false) {
         wantsVisible = false
         mover.stop()
+        preview.close()
         stopPeekWatch()
         hoverWork?.cancel()
         textView.delegate = nil
@@ -379,8 +404,9 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         startPeekWatch()
     }
 
-    func retract() {
+    func retract(force: Bool = false) {
         guard let edge = note.dock, peeking, dragMode == .none else { return }
+        if force, panel.firstResponder === textView { panel.makeFirstResponder(nil) }
         peeking = false
         stopPeekWatch()
         root.pin = .init(size: panel.frame.size, anchorRight: edge == .left)
@@ -432,39 +458,84 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         if peeking { outsideSince = nil }
     }
 
-    /// Which edge a drag would dock to if dropped now.
-    private func dockCandidate() -> (DockEdge, NSScreen)? {
-        let mouse = NSEvent.mouseLocation
+    /// Which edge a drag would dock to if dropped now: the pointer at the edge, or the note pushed a little past it.
+    /// The tab-sized chip (grabbed by its colour dot) docks from further away.
+    private func dockCandidate(_ mouse: NSPoint) -> (DockEdge, NSScreen)? {
         guard let screen = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(mouse) }) else { return nil }
         let frames = NSScreen.screens.map(\.frame)
         let f = panel.frame
         let visible = screen.visibleFrame
+        let chip = dragMode == .chip
+        let reach: CGFloat = chip ? 90 : 16
+        let push: CGFloat = 12
         if DockGeometry.isOuterEdge(.left, of: screen.frame, among: frames),
-           mouse.x <= screen.frame.minX + 12 || f.minX <= visible.minX - 40 || (note.dock == .left && f.minX <= visible.minX + 24) {
+           mouse.x <= screen.frame.minX + reach || (!chip && f.minX <= visible.minX - push) || (note.dock == .left && f.minX <= visible.minX + 24) {
             return (.left, screen)
         }
         if DockGeometry.isOuterEdge(.right, of: screen.frame, among: frames),
-           mouse.x >= screen.frame.maxX - 12 || f.maxX >= visible.maxX + 40 || (note.dock == .right && f.maxX >= visible.maxX - 24) {
+           mouse.x >= screen.frame.maxX - reach || (!chip && f.maxX >= visible.maxX + push) || (note.dock == .right && f.maxX >= visible.maxX - 24) {
             return (.right, screen)
         }
         return nil
     }
 
+    /// Where the tab's middle goes if the note docks now.
+    private func dockCenterY(_ mouse: NSPoint) -> CGFloat {
+        dragMode == .chip ? panel.frame.midY : min(mouse.y, panel.frame.maxY - DockGeometry.tabSize.height / 2)
+    }
+
+    /// Fades the note a little and shows a ghost of its tab where it would dock.
+    private func updateDockHint(_ mouse: NSPoint) {
+        let candidate = dockCandidate(mouse)
+        let dim = candidate != nil && dragMode == .free
+        if dim != dragDimmed {
+            dragDimmed = dim
+            Motion.fade(panel, to: dim ? min(opacity, 0.55) : opacity, duration: 0.12)
+        }
+        if let (edge, screen) = candidate, !(peeking && note.dock == edge && note.dockScreen == screen.displayID) {
+            preview.show(DockGeometry.tabFrame(edge, centerY: dockCenterY(mouse), in: screen.visibleFrame),
+                         edge: edge, color: note.color, level: panel.level)
+        } else {
+            preview.hide()
+        }
+    }
+
     // MARK: Dragging
 
-    func beginDrag() {
+    func beginDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
         hoverWork?.cancel()
         mover.stop()
         root.pin = nil
-        dragStartMouse = NSEvent.mouseLocation
+        dragStartMouse = mouse
         dragStartFrame = panel.frame
         dragMoved = false
         dragMode = (note.dock != nil && !peeking) ? .tab : .free
     }
 
-    func continueDrag() {
+    /// Grabbing the colour dot shrinks the note to its tab under the pointer, so even a big note is easy to carry to an edge.
+    func beginChipDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
+        hoverWork?.cancel()
+        stopPeekWatch()
+        mover.stop()
+        if panel.firstResponder === textView { panel.makeFirstResponder(nil) }
+        dragMode = .chip
+        dragMoved = true
+        peeking = false
+        root.pin = .init(size: panel.frame.size, anchorRight: false)
+        root.dockEdge = nil
+        root.setMode(.tab, animated: true, duration: 0.14)
+        move(to: chipFrame(mouse), duration: 0.3)
+        updateDockHint(mouse)
+    }
+
+    /// The pointer holds the chip near its top, where the colour dot was.
+    private func chipFrame(_ mouse: NSPoint) -> NSRect {
+        let t = DockGeometry.tabSize
+        return NSRect(x: mouse.x - t.width / 2, y: mouse.y - t.height + 14, width: t.width, height: t.height)
+    }
+
+    func continueDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
         guard dragMode != .none else { return }
-        let mouse = NSEvent.mouseLocation
         let dx = mouse.x - dragStartMouse.x, dy = mouse.y - dragStartMouse.y
         if !dragMoved && hypot(dx, dy) < 3 { return }
         dragMoved = true
@@ -488,20 +559,22 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             }
         case .free:
             panel.setFrameOrigin(NSPoint(x: dragStartFrame.minX + dx, y: dragStartFrame.minY + dy))
-            // Fade a little while a drop would dock the note.
-            let dim = dockCandidate() != nil
-            if dim != dragDimmed {
-                dragDimmed = dim
-                Motion.fade(panel, to: dim ? min(opacity, 0.55) : opacity, duration: 0.12)
-            }
+            updateDockHint(mouse)
+        case .chip:
+            let f = chipFrame(mouse)
+            if mover.isRunning { mover.retarget(f) } else { panel.setFrame(f, display: true) }
+            updateDockHint(mouse)
         case .none:
             break
         }
     }
 
-    func endDrag() {
+    func endDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
         let mode = dragMode
+        let candidate = mode == .none ? nil : dockCandidate(mouse)
+        let centerY = dockCenterY(mouse)
         dragMode = .none
+        preview.hide()
         if dragDimmed {
             dragDimmed = false
             Motion.fade(panel, to: opacity, duration: 0.12)
@@ -516,14 +589,13 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             }
         case .free:
             guard dragMoved else { return }
-            if let (edge, screen) = dockCandidate() {
+            if let (edge, screen) = candidate {
                 if peeking, note.dock == edge, note.dockScreen == screen.displayID {
                     // Moved up or down along its edge while open: stay open, snap back to the edge.
                     note.dockY = Double(panel.frame.maxY - DockGeometry.tabSize.height / 2)
                     save()
                     move(to: targetFrame(), duration: 0.3)
                 } else {
-                    let centerY = min(NSEvent.mouseLocation.y, panel.frame.maxY - DockGeometry.tabSize.height / 2)
                     dock(edge, screen: screen, centerY: centerY)
                 }
             } else if note.dock != nil {
@@ -533,9 +605,31 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 note.frame = Rect(NSRect(x: f.minX, y: f.maxY - fullSize.height, width: fullSize.width, height: fullSize.height))
                 save()
             }
+        case .chip:
+            if let (edge, screen) = candidate {
+                dock(edge, screen: screen, centerY: centerY)
+            } else {
+                expandChip(at: mouse)
+            }
         case .none:
             break
         }
+    }
+
+    /// Dropped away from an edge: the chip opens back into the note, colour dot under the pointer.
+    private func expandChip(at mouse: NSPoint) {
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let size = fullSize
+        let f = DockGeometry.fit(NSRect(x: mouse.x - 15, y: mouse.y + headerHeight / 2 - size.height, width: size.width, height: size.height),
+                                 in: screen.visibleFrame)
+        note.dock = nil
+        note.dockScreen = nil
+        note.frame = Rect(f)
+        root.dockEdge = nil
+        root.pin = .init(size: size, anchorRight: false)
+        root.setMode(.note, animated: true, duration: 0.2)
+        save()
+        move(to: targetFrame(), duration: 0.38) { [weak self] in self?.root.pin = nil }
     }
 
     // MARK: Resizing
@@ -656,7 +750,28 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func closePage(_ index: Int) {
         guard note.pages.count > 1, note.pages.indices.contains(index) else { return }
         let page = takePage(index)
-        if !page.isBlank { app?.trash(page, from: note) }
+        guard !page.isBlank else { return }
+        closedPages.append((page, index, app?.trash(page, from: note)))
+        if closedPages.count > 20 { closedPages.removeFirst() }
+    }
+
+    var canReopenPage: Bool { !closedPages.isEmpty }
+
+    /// ⇧⌘T: brings back the last tab closed in this note, and takes it out of Recently Deleted.
+    func reopenClosedPage() {
+        while let last = closedPages.popLast() {
+            if let id = last.trashID, let app, !app.untrash(id) { continue }
+            rememberSelection()
+            let at = min(last.index, note.pages.count)
+            note.pages.insert(last.page, at: at)
+            note.current = at
+            loadPage()
+            refreshPages()
+            save()
+            reveal()
+            return
+        }
+        NSSound.beep()
     }
 
     func movePage(from: Int, to: Int) {
@@ -778,10 +893,13 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             menu.addItem(moveTo)
         }
         menu.addItem(.separator())
-        let close = item("Close Tab", #selector(menuClosePage(_:)), tag: index)
+        let close = item("Close Tab", #selector(menuClosePage(_:)), key: index == note.current ? "w" : "", tag: index)
         close.isEnabled = several
         close.toolTip = "A tab with writing in it goes to Recently Deleted."
         menu.addItem(close)
+        let reopen = item("Reopen Closed Tab", #selector(menuReopenPage), key: "T")
+        reopen.isEnabled = canReopenPage
+        menu.addItem(reopen)
         return menu
     }
 
@@ -792,6 +910,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Checklist", #selector(menuChecklist), key: "l"))
         menu.addItem(item("New Tab", #selector(menuNewPage), key: "t"))
+        if canReopenPage { menu.addItem(item("Reopen Closed Tab", #selector(menuReopenPage), key: "T")) }
         if note.dock == nil {
             menu.addItem(item(note.collapsed ? "Unfold" : "Fold", #selector(menuFold)))
             menu.addItem(item("Dock to Left Edge", #selector(menuDockLeft)))
@@ -825,6 +944,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func menuDetachPage(_ sender: NSMenuItem) { detachPage(sender.tag) }
     @objc private func menuClosePage(_ sender: NSMenuItem) { closePage(sender.tag) }
+    @objc private func menuReopenPage() { reopenClosedPage() }
 
     @objc private func menuSendPage(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }

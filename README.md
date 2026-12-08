@@ -10,9 +10,9 @@ Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothi
 ## What it does
 
 - **Always on top.** Notes float above every window and every desktop, full-screen apps too. Use the pin to turn this off for one note.
-- **Docks to the side.** Drag a note against the left or right edge of the screen and it becomes a slim tab. Hover over the tab (or click it, your choice) and the note slides out. Move away and it slides back. Drag the tab up and down the edge, or pull it out to free the note.
+- **Docks to the side.** Drag a note against the left or right edge of the screen and it becomes a slim tab. A faint tab shows where it will land before you let go. For a big note, grab the coloured dot at the top left: the note shrinks to its tab while you carry it, and opens back up if you drop it anywhere else. Hover over the tab (or click it, your choice) and the note slides out. Move away and it slides back. Drag the tab up and down the edge, or pull it out to free the note.
 - **Stays where you put it.** Position, size, colour, folded and docked state all come back after quitting or restarting the Mac. "Open at login" is on by default.
-- **Tabs.** Keep several pages in one note. Press ⌘T or click **+** in the top bar. Drag tabs to reorder them, right-click a tab to move it to its own note or into another note.
+- **Tabs.** Keep several pages in one note. Press ⌘T or click **+** in the top bar. Drag tabs to reorder them, right-click a tab to move it to its own note or into another note. Middle-click or ⌘W closes a tab, and ⇧⌘T brings it back.
 - **Lots of notes.** Make as many as you like. Open any of them from the **+** menu on a note or from the menu bar.
 - **Fold.** Double-click the top bar to fold a note down to its title.
 - **Checklists and lists.** Type `[] ` for a checklist (click the box to tick it), `- ` for bullets, `1. ` for numbered lists, and `#` for headings. The first line is the title, and links can be clicked.
@@ -37,11 +37,15 @@ Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothi
 | ⇧⌘N | New note, from any app (can be changed in Settings) |
 | ⇧⌘H | Show or hide all notes, from any app (can be changed in Settings) |
 | ⌘T | New tab in this note |
+| ⌘W | Close the tab (or the note, if it has only one tab) |
+| ⇧⌘T | Reopen the last closed tab |
 | ⌘1 … ⌘9 | Go to a tab (⌘9 is the last one) |
-| ⌃Tab / ⇧⌘] | Next tab (⌃⇧Tab / ⇧⌘[ for the previous one) |
+| ⌃Tab, ⇧⌘], ⌥⌘→ | Next tab |
+| ⌃⇧Tab, ⇧⌘[, ⌥⌘← | Previous tab |
 | ⌘N | New note |
 | ⌘L | Turn the selected lines into a checklist |
-| ⌘W | Close the note (reopen it from the menu bar) |
+| ⇧⌘W | Close the note (reopen it from the menu bar) |
+| Esc | Tuck a note that slid out of the edge back in |
 | Double-click top bar | Fold or unfold |
 
 ## Install

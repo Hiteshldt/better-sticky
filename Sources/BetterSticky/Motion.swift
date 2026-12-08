@@ -69,6 +69,9 @@ final class FrameAnimator: NSObject {
         self.link = link
     }
 
+    /// Changes where a running move ends, without restarting it (for a target that follows the pointer).
+    func retarget(_ frame: NSRect) { to = frame }
+
     /// Stops where it is. The pending completion is dropped.
     func stop() {
         link?.invalidate()

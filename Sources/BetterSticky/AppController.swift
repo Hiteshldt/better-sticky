@@ -127,11 +127,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// A closed tab with writing in it, kept in Recently Deleted as a note of its own.
-    func trash(_ page: NotePage, from note: Note) {
+    @discardableResult
+    func trash(_ page: NotePage, from note: Note) -> UUID {
         var copy = Note(pages: [page], color: note.color, frame: note.frame)
         copy.deletedAt = Date()
         copy.isOpen = false
         store.upsert(copy)
+        return copy.id
+    }
+
+    /// Takes a closed tab back out of Recently Deleted. False if it's no longer there (restored or emptied).
+    func untrash(_ id: UUID) -> Bool {
+        guard store.note(id)?.deletedAt != nil else { return false }
+        store.remove(id)
+        return true
     }
 
     /// Removes a note whose writing now lives in another note.

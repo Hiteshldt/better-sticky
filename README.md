@@ -12,12 +12,14 @@ Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothi
 - **Always on top.** Notes float above every window and every desktop, full-screen apps too. Use the pin to turn this off for one note.
 - **Docks to the side.** Drag a note against the left or right edge of the screen and it becomes a slim tab. Hover over the tab (or click it, your choice) and the note slides out. Move away and it slides back. Drag the tab up and down the edge, or pull it out to free the note.
 - **Stays where you put it.** Position, size, colour, folded and docked state all come back after quitting or restarting the Mac. "Open at login" is on by default.
+- **Tabs.** Keep several pages in one note. Press ⌘T or click **+** in the top bar. Drag tabs to reorder them, right-click a tab to move it to its own note or into another note.
+- **Lots of notes.** Make as many as you like. Open any of them from the **+** menu on a note or from the menu bar.
 - **Fold.** Double-click the top bar to fold a note down to its title.
 - **Checklists and lists.** Type `[] ` for a checklist (click the box to tick it), `- ` for bullets, `1. ` for numbered lists, and `#` for headings. The first line is the title, and links can be clicked.
 - **Colours.** Yellow, orange, pink, purple, blue, green and grey, in light and dark mode.
 - **Hide from screen sharing.** You can keep a single note out of screenshots and shared screens.
 - **Arrange.** Stack or tile every note from the menu bar.
-- **Recently Deleted.** Deleted notes stay there for 30 days.
+- **Recently Deleted.** Deleted notes, and closed tabs that had writing in them, stay there for 30 days.
 - **Menu bar only.** There's no Dock icon, and every note is listed in the menu bar menu, including closed ones.
 
 ## Backups
@@ -34,6 +36,10 @@ Free and open source. Native Swift, about 1.6 MB, no account, no tracking, nothi
 | --- | --- |
 | ⇧⌘N | New note, from any app (can be changed in Settings) |
 | ⇧⌘H | Show or hide all notes, from any app (can be changed in Settings) |
+| ⌘T | New tab in this note |
+| ⌘1 … ⌘9 | Go to a tab (⌘9 is the last one) |
+| ⌃Tab / ⇧⌘] | Next tab (⌃⇧Tab / ⇧⌘[ for the previous one) |
+| ⌘N | New note |
 | ⌘L | Turn the selected lines into a checklist |
 | ⌘W | Close the note (reopen it from the menu bar) |
 | Double-click top bar | Fold or unfold |

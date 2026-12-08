@@ -9,6 +9,11 @@ final class NotePanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown { orderFrontRegardless() }
+        // ⌃Tab and ⌃⇧Tab switch tabs (the text view would otherwise take them).
+        if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.contains(.control), let controller {
+            controller.cyclePage(event.modifierFlags.contains(.shift) ? -1 : 1)
+            return
+        }
         super.sendEvent(event)
     }
 
@@ -31,14 +36,32 @@ final class NotePanel: NSPanel {
             case "n":
                 AppController.shared?.newNote()
                 return true
+            case "t":
+                controller?.newPage()
+                return true
             case "l":
                 controller?.textView.toggleChecklist()
                 return true
+            default:
+                // ⌘1 … ⌘8 pick a tab, ⌘9 the last one, as in a browser.
+                if let n = Int(key), (1...9).contains(n), let controller {
+                    controller.selectPage(n == 9 ? controller.note.pages.count - 1 : n - 1)
+                    return true
+                }
+            }
+        } else if flags == [.command, .shift] {
+            switch key {
+            case "z":
+                if let undo = firstResponder?.undoManager, undo.canRedo { undo.redo() }
+                return true
+            case "]", "}":
+                controller?.cyclePage(1)
+                return true
+            case "[", "{":
+                controller?.cyclePage(-1)
+                return true
             default: break
             }
-        } else if flags == [.command, .shift], key == "z" {
-            if let undo = firstResponder?.undoManager, undo.canRedo { undo.redo() }
-            return true
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -48,7 +71,7 @@ final class NotePanel: NSPanel {
     }
 }
 
-/// One sticky note on screen: its window, dragging, folding, docking to a screen edge, and saving.
+/// One sticky note on screen: its window, tabs, dragging, folding, docking to a screen edge, and saving.
 final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private(set) var note: Note
     let panel: NotePanel
@@ -56,30 +79,35 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     weak var app: AppController?
 
     private(set) var peeking = false
+    private let mover = FrameAnimator()
+    /// False while fading out, so a fade that finishes late doesn't hide a note that was shown again.
+    private var wantsVisible = false
 
     private enum DragMode { case none, free, tab }
     private var dragMode: DragMode = .none
     private var dragStartMouse = NSPoint.zero
     private var dragStartFrame = NSRect.zero
     private var dragMoved = false
+    private var dragDimmed = false
     private var resizeStartMouse = NSPoint.zero
     private var resizeStartFrame = NSRect.zero
     private var hoverWork: DispatchWorkItem?
     private var peekTimer: Timer?
     private var outsideSince: Date?
+    /// Where the cursor was in each tab, so switching back lands in the same place.
+    private var selections: [UUID: NSRange] = [:]
 
     var id: UUID { note.id }
-    var textView: NoteTextView { root.textView }
-    var title: String { NoteText.title(note.text) }
+    var textView: NoteTextView { root.card.textView }
+    var title: String { note.title }
     private var opacity: CGFloat { CGFloat(Prefs.shared.opacity) }
-    private var animating = 0
     /// Never smaller than a usable note, so a bad size on disk repairs itself.
     private var fullSize: NSSize {
         NSSize(width: max(note.frame.cg.width, DockGeometry.minNoteSize.width),
                height: max(note.frame.cg.height, DockGeometry.minNoteSize.height))
     }
 
-    init(note: Note, app: AppController) {
+    init(note: Note, app: AppController?) {
         self.note = note
         self.app = app
         let frame = note.frame.cg
@@ -104,29 +132,37 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         root.controller = self
         textView.delegate = self
-        textView.fontSize = CGFloat(Prefs.shared.fontSize)
-        textView.string = note.text
-        textView.restyle()
-        textView.undoManager?.removeAllActions()
-        refreshLabels()
         applyAppearance()
         root.dockEdge = note.dock
-        root.collapsed = note.collapsed && note.dock == nil
-        root.mode = note.dock == nil ? .note : .tab
+        loadPage()
+        refreshPages()
+        root.card.frame = NSRect(origin: .zero, size: fullSize)
+        root.card.setCollapsed(note.collapsed && note.dock == nil, animated: false)
+        root.setMode(note.dock == nil ? .note : .tab, animated: false)
         panel.setFrame(targetFrame(), display: false)
     }
 
     // MARK: Showing
 
     func show(focus: Bool) {
+        wantsVisible = true
         if !panel.isVisible {
+            mover.stop()
             panel.setFrame(targetFrame(), display: true)
+            panel.alphaValue = 0
             panel.orderFrontRegardless()
+            Motion.fade(panel, to: opacity, duration: 0.18)
             DispatchQueue.main.async { self.panel.invalidateShadow() }
         } else {
+            if panel.alphaValue < opacity { Motion.fade(panel, to: opacity, duration: 0.12) }
             panel.orderFrontRegardless()
         }
         guard focus else { return }
+        reveal()
+    }
+
+    /// Makes the note readable and puts the cursor in it: opens a docked note, unfolds a folded one.
+    private func reveal() {
         if note.dock != nil {
             peek(focus: true)
         } else {
@@ -141,32 +177,56 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     func hideWindow() {
+        wantsVisible = false
         stopPeekWatch()
         hoverWork?.cancel()
-        panel.orderOut(nil)
+        if peeking {
+            // Hidden while open from the edge: come back as a tab.
+            peeking = false
+            mover.stop()
+            root.pin = nil
+            root.setMode(.tab, animated: false)
+            panel.orderOut(nil)
+            return
+        }
+        Motion.fade(panel, to: 0, duration: 0.14) { [weak self] in
+            guard let self, !self.wantsVisible else { return }
+            self.mover.stop()
+            self.panel.orderOut(nil)
+        }
     }
 
-    func teardown() {
-        hideWindow()
+    func teardown(animated: Bool = false) {
+        wantsVisible = false
+        mover.stop()
+        stopPeekWatch()
+        hoverWork?.cancel()
         textView.delegate = nil
         panel.delegate = nil
         panel.controller = nil
         root.controller = nil
-        panel.close()
+        let panel = self.panel
+        let finish = { panel.orderOut(nil); panel.close() }
+        if animated, panel.isVisible {
+            Motion.fade(panel, to: 0, duration: 0.14, completion: finish)
+        } else {
+            finish()
+        }
     }
 
     func applyAppearance() {
         root.color = note.color
-        root.header.pinned = note.floating
+        root.card.header.pinned = note.floating
         panel.level = note.floating ? .floating : .normal
         panel.sharingType = note.hiddenFromCapture ? .none : .readOnly
-        panel.alphaValue = opacity
+        if wantsVisible { panel.alphaValue = opacity }
         textView.fontSize = CGFloat(Prefs.shared.fontSize)
     }
 
     private func refreshLabels() {
-        root.header.update(title: title, progress: NoteText.progress(note.text))
-        root.tab.title = title
+        root.card.header.update(title: note.title, progress: NoteText.progress(note.text))
+        root.tab.title = note.title
+        root.card.pageBar.titles = note.pages.map(\.title)
     }
 
     private func save() {
@@ -179,7 +239,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard note.dock == nil else { return }
         note.frame = Rect(frame)
         save()
-        animate(to: targetFrame(), animated: animated)
+        move(to: targetFrame(), duration: animated ? 0.45 : 0)
     }
 
     // MARK: Frames
@@ -201,26 +261,24 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return note.collapsed ? NSRect(x: f.minX, y: f.maxY - headerHeight, width: f.width, height: headerHeight) : f
     }
 
-    private func animate(to frame: NSRect, animated: Bool = true, completion: (() -> Void)? = nil) {
-        animating += 1
-        let finish = { [weak self] in
-            guard let self else { return }
-            self.animating -= 1
-            self.root.layoutContent()
-            self.panel.invalidateShadow()
-            completion?()
-        }
-        guard animated, panel.isVisible else {
+    /// Springs the window to `frame`. A duration of 0 (or Reduce Motion) jumps there.
+    private func move(to frame: NSRect, duration: Double = 0.42, completion: (() -> Void)? = nil) {
+        guard duration > 0, panel.isVisible, !Motion.reduced else {
+            mover.stop()
             panel.setFrame(frame, display: true)
-            finish()
+            settle()
+            completion?()
             return
         }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.2
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            ctx.allowsImplicitAnimation = true
-            panel.animator().setFrame(frame, display: true)
-        }, completionHandler: finish)
+        mover.move(panel, to: frame, duration: duration) { [weak self] in
+            self?.settle()
+            completion?()
+        }
+    }
+
+    private func settle() {
+        root.layoutChildren()
+        panel.invalidateShadow()
     }
 
     /// Called when screens are added, removed or rearranged.
@@ -230,9 +288,10 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             let fixed = DockGeometry.ensureReachable(note.frame.cg, screens: NSScreen.screens.map(\.visibleFrame), fallback: fallback)
             if fixed != note.frame.cg { note.frame = Rect(fixed); save() }
         }
+        mover.stop()
+        root.pin = nil
         panel.setFrame(targetFrame(), display: true)
-        root.layoutContent()
-        panel.invalidateShadow()
+        settle()
     }
 
     // MARK: Folding
@@ -240,9 +299,11 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func toggleCollapse() {
         guard note.dock == nil else { return }
         note.collapsed.toggle()
-        root.collapsed = note.collapsed
         save()
-        animate(to: targetFrame())
+        if note.collapsed, panel.firstResponder === textView { panel.makeFirstResponder(nil) }
+        root.pin = .init(size: fullSize, anchorRight: false)
+        root.card.setCollapsed(note.collapsed, animated: true)
+        move(to: targetFrame(), duration: 0.38) { [weak self] in self?.root.pin = nil }
     }
 
     // MARK: Docking
@@ -251,39 +312,43 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         note.dock = edge
         note.dockScreen = screen.displayID
         note.dockY = Double(centerY)
+        note.collapsed = false
         peeking = false
         stopPeekWatch()
         panel.makeFirstResponder(nil)
-        root.contentHidden = true
+        root.pin = .init(size: panel.frame.size, anchorRight: edge == .left)
         root.dockEdge = edge
+        root.setMode(.tab, animated: true, duration: 0.18)
         save()
-        animate(to: targetFrame()) { [weak self] in
+        move(to: targetFrame()) { [weak self] in
             guard let self, self.note.dock != nil, !self.peeking else { return }
-            self.root.mode = .tab
-            self.root.contentHidden = false
-            // Still under the pointer after docking: wait until it leaves before a hover can open it again.
+            self.root.pin = nil
+            self.root.card.setCollapsed(false, animated: false)
         }
     }
 
     func undock(to frame: NSRect, animated: Bool) {
+        let edge = note.dock
+        let fromTab = root.mode == .tab
         note.dock = nil
         note.dockScreen = nil
         note.collapsed = false
         note.frame = Rect(NSRect(origin: frame.origin, size: fullSize))
         peeking = false
         stopPeekWatch()
+        root.card.setCollapsed(false, animated: false)
+        if animated, fromTab, let edge {
+            root.pin = .init(size: fullSize, anchorRight: edge == .left)
+        }
         root.dockEdge = nil
-        root.collapsed = false
-        root.mode = .note
-        root.contentHidden = false
+        root.setMode(.note, animated: animated && fromTab)
         save()
-        animate(to: targetFrame(), animated: animated)
+        move(to: targetFrame(), duration: animated ? 0.42 : 0) { [weak self] in self?.root.pin = nil }
     }
 
     func dockFromMenu(_ edge: DockEdge) {
         let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens[0]
-        let top = panel.frame.maxY
-        dock(edge, screen: screen, centerY: top - DockGeometry.tabSize.height / 2)
+        dock(edge, screen: screen, centerY: panel.frame.maxY - DockGeometry.tabSize.height / 2)
     }
 
     func undockFromMenu() {
@@ -291,39 +356,38 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let visible = dockScreen().visibleFrame
         var f = DockGeometry.peekFrame(size: fullSize, edge, centerY: note.dockY, in: visible)
         f.origin.x += edge == .left ? 24 : -24
-        root.contentHidden = false
-        root.mode = .note
         undock(to: f, animated: true)
     }
 
     func peek(focus: Bool) {
-        guard note.dock != nil else { return }
+        guard let edge = note.dock else { return }
         hoverWork?.cancel()
         if peeking {
             if focus { focusText() }
             return
         }
         peeking = true
-        root.mode = .note
-        root.contentHidden = true
+        root.pin = .init(size: fullSize, anchorRight: edge == .left)
+        root.setMode(.note, animated: true, duration: 0.22)
         panel.orderFrontRegardless()
-        animate(to: targetFrame()) { [weak self] in
+        // Take the keyboard straight away, so typing during the slide isn't lost.
+        if focus { focusText() }
+        move(to: targetFrame()) { [weak self] in
             guard let self, self.peeking else { return }
-            self.root.contentHidden = false
-            if focus { self.focusText() }
+            self.root.pin = nil
         }
         startPeekWatch()
     }
 
     func retract() {
-        guard note.dock != nil, peeking, dragMode == .none else { return }
+        guard let edge = note.dock, peeking, dragMode == .none else { return }
         peeking = false
         stopPeekWatch()
-        root.contentHidden = true
-        animate(to: targetFrame()) { [weak self] in
+        root.pin = .init(size: panel.frame.size, anchorRight: edge == .left)
+        root.setMode(.tab, animated: true, duration: 0.16)
+        move(to: targetFrame(), duration: 0.36) { [weak self] in
             guard let self, self.note.dock != nil, !self.peeking else { return }
-            self.root.mode = .tab
-            self.root.contentHidden = false
+            self.root.pin = nil
         }
     }
 
@@ -390,6 +454,8 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func beginDrag() {
         hoverWork?.cancel()
+        mover.stop()
+        root.pin = nil
         dragStartMouse = NSEvent.mouseLocation
         dragStartFrame = panel.frame
         dragMoved = false
@@ -411,19 +477,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 // Pulled away from the edge: become a free note under the pointer.
                 let size = fullSize
                 let f = NSRect(x: mouse.x - size.width / 2, y: mouse.y - size.height + headerHeight / 2, width: size.width, height: size.height)
-                note.dock = nil
-                note.dockScreen = nil
-                note.collapsed = false
-                note.frame = Rect(f)
-                peeking = false
-                stopPeekWatch()
-                root.dockEdge = nil
-                root.collapsed = false
-                root.mode = .note
-                root.contentHidden = false
-                panel.setFrame(f, display: true)
-                root.layoutContent()
-                panel.invalidateShadow()
+                undock(to: f, animated: false)
                 dragMode = .free
                 dragStartMouse = mouse
                 dragStartFrame = f
@@ -434,7 +488,12 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             }
         case .free:
             panel.setFrameOrigin(NSPoint(x: dragStartFrame.minX + dx, y: dragStartFrame.minY + dy))
-            panel.alphaValue = dockCandidate() != nil ? min(opacity, 0.55) : opacity
+            // Fade a little while a drop would dock the note.
+            let dim = dockCandidate() != nil
+            if dim != dragDimmed {
+                dragDimmed = dim
+                Motion.fade(panel, to: dim ? min(opacity, 0.55) : opacity, duration: 0.12)
+            }
         case .none:
             break
         }
@@ -443,7 +502,10 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func endDrag() {
         let mode = dragMode
         dragMode = .none
-        panel.alphaValue = opacity
+        if dragDimmed {
+            dragDimmed = false
+            Motion.fade(panel, to: opacity, duration: 0.12)
+        }
         switch mode {
         case .tab:
             if dragMoved {
@@ -459,7 +521,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
                     // Moved up or down along its edge while open: stay open, snap back to the edge.
                     note.dockY = Double(panel.frame.maxY - DockGeometry.tabSize.height / 2)
                     save()
-                    animate(to: targetFrame())
+                    move(to: targetFrame(), duration: 0.3)
                 } else {
                     let centerY = min(NSEvent.mouseLocation.y, panel.frame.maxY - DockGeometry.tabSize.height / 2)
                     dock(edge, screen: screen, centerY: centerY)
@@ -479,6 +541,8 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     // MARK: Resizing
 
     func beginResize() {
+        mover.stop()
+        root.pin = nil
         resizeStartMouse = NSEvent.mouseLocation
         resizeStartFrame = panel.frame
     }
@@ -507,9 +571,9 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         save()
     }
 
-    // Only a resize the user made counts: the docking and folding animations end with this too.
+    // Only a resize the user made counts, never one from an animation.
     func windowDidEndLiveResize(_ notification: Notification) {
-        guard animating == 0, !note.collapsed, root.mode == .note, !root.contentHidden,
+        guard !mover.isRunning, root.pin == nil, !note.collapsed, root.mode == .note,
               note.dock == nil || peeking else { return }
         endResize()
     }
@@ -519,6 +583,118 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         note.text = textView.string
         refreshLabels()
+        save()
+    }
+
+    // MARK: Tabs
+
+    private func rememberSelection() {
+        selections[note.pages[note.current].id] = textView.selectedRange()
+    }
+
+    /// Puts the current tab's text in the editor.
+    private func loadPage() {
+        let text = note.text
+        textView.string = text
+        textView.restyle()
+        let length = (text as NSString).length
+        var sel = selections[note.pages[note.current].id] ?? NSRange(location: 0, length: 0)
+        sel.location = min(sel.location, length)
+        sel.length = min(sel.length, length - sel.location)
+        textView.setSelectedRange(sel)
+        textView.scrollRangeToVisible(sel)
+        textView.undoManager?.removeAllActions()
+        textView.needsDisplay = true
+    }
+
+    private func refreshPages() {
+        root.card.pageBar.selected = note.current
+        root.card.showsPages = note.pages.count > 1
+        refreshLabels()
+    }
+
+    func selectPage(_ index: Int) {
+        guard note.pages.indices.contains(index), index != note.current else { return }
+        rememberSelection()
+        note.current = index
+        loadPage()
+        refreshPages()
+        save()
+    }
+
+    func cyclePage(_ step: Int) {
+        let count = note.pages.count
+        guard count > 1 else { return }
+        selectPage((note.current + step + count) % count)
+    }
+
+    func newPage() {
+        rememberSelection()
+        note.pages.insert(NotePage(), at: note.current + 1)
+        note.current += 1
+        loadPage()
+        refreshPages()
+        save()
+        reveal()
+    }
+
+    /// Takes a tab out of this note, keeping the one being shown (or its neighbour) selected.
+    private func takePage(_ index: Int) -> NotePage {
+        let wasCurrent = index == note.current
+        if !wasCurrent { rememberSelection() }
+        let currentID = note.pages[note.current].id
+        let page = note.pages.remove(at: index)
+        note.current = note.pages.firstIndex { $0.id == currentID } ?? min(index, note.pages.count - 1)
+        selections[page.id] = nil
+        if wasCurrent { loadPage() }
+        refreshPages()
+        save()
+        return page
+    }
+
+    /// A tab with something in it goes to Recently Deleted, as a note of its own.
+    func closePage(_ index: Int) {
+        guard note.pages.count > 1, note.pages.indices.contains(index) else { return }
+        let page = takePage(index)
+        if !page.isBlank { app?.trash(page, from: note) }
+    }
+
+    func movePage(from: Int, to: Int) {
+        guard from != to, note.pages.indices.contains(from), note.pages.indices.contains(to) else { return }
+        let currentID = note.pages[note.current].id
+        let page = note.pages.remove(at: from)
+        note.pages.insert(page, at: to)
+        note.current = note.pages.firstIndex { $0.id == currentID } ?? 0
+        refreshPages()
+        save()
+    }
+
+    /// Moves a tab out into a new note of its own.
+    func detachPage(_ index: Int) {
+        guard note.pages.count > 1, note.pages.indices.contains(index) else { return }
+        let page = takePage(index)
+        let f = panel.frame
+        app?.makeNote(with: page, near: NSRect(x: f.minX, y: f.maxY - fullSize.height, width: fullSize.width, height: fullSize.height), color: note.color)
+    }
+
+    /// Moves a tab into another note. Moving a note's only tab moves the whole note, and this one goes away.
+    func sendPage(_ index: Int, to target: UUID) {
+        guard note.pages.indices.contains(index) else { return }
+        if note.pages.count == 1 {
+            let page = note.pages[0]
+            app?.discard(self)
+            app?.move(page, toNote: target)
+        } else {
+            app?.move(takePage(index), toNote: target)
+        }
+    }
+
+    func receive(_ page: NotePage) {
+        rememberSelection()
+        note.pages.append(page)
+        note.current = note.pages.count - 1
+        loadPage()
+        refreshPages()
         save()
     }
 
@@ -532,15 +708,34 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func close() { app?.closeNote(self) }
 
+    private func item(_ title: String, _ action: Selector?, key: String = "", on: Bool = false, tag: Int = 0, object: Any? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.state = on ? .on : .off
+        item.tag = tag
+        item.representedObject = object
+        return item
+    }
+
+    /// Other notes, newest first, for "open" and "move to" lists.
+    private func otherNotesMenu(_ action: Selector, tag: Int = 0) -> [NSMenuItem] {
+        let others = (app?.store.active ?? []).filter { $0.id != note.id }.sorted { $0.updated > $1.updated }
+        return others.prefix(20).map { other in
+            let entry = item(other.title, action, tag: tag, object: other.id)
+            entry.image = other.color.swatchImage(diameter: 10)
+            if !other.isOpen {
+                entry.attributedTitle = NSAttributedString(string: other.title, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+            }
+            return entry
+        }
+    }
+
     func showColorMenu(from view: NSView) {
         let menu = NSMenu()
         for color in NoteColor.allCases {
-            let item = NSMenuItem(title: color.name, action: #selector(pickColor(_:)), keyEquivalent: "")
-            item.target = self
-            item.image = color.swatchImage()
-            item.representedObject = color.rawValue
-            item.state = color == note.color ? .on : .off
-            menu.addItem(item)
+            let entry = item(color.name, #selector(pickColor(_:)), on: color == note.color, object: color.rawValue)
+            entry.image = color.swatchImage()
+            menu.addItem(entry)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
     }
@@ -552,31 +747,88 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         save()
     }
 
+    func showAddMenu(from view: NSView) {
+        let menu = NSMenu()
+        menu.addItem(item("New Tab", #selector(menuNewPage), key: "t"))
+        menu.addItem(item("New Note", #selector(menuNewNote), key: "n"))
+        let others = otherNotesMenu(#selector(menuOpenNote(_:)))
+        if !others.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: "Open Another Note"))
+            others.forEach(menu.addItem)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
+    }
+
+    func pageMenu(for index: Int) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let several = note.pages.count > 1
+        menu.addItem(item("New Tab", #selector(menuNewPage), key: "t"))
+        menu.addItem(.separator())
+        let detach = item("Move to New Note", #selector(menuDetachPage(_:)), tag: index)
+        detach.isEnabled = several
+        menu.addItem(detach)
+        let others = otherNotesMenu(#selector(menuSendPage(_:)), tag: index)
+        if !others.isEmpty {
+            let sub = NSMenu()
+            others.forEach(sub.addItem)
+            let moveTo = item("Move to", nil)
+            moveTo.submenu = sub
+            menu.addItem(moveTo)
+        }
+        menu.addItem(.separator())
+        let close = item("Close Tab", #selector(menuClosePage(_:)), tag: index)
+        close.isEnabled = several
+        close.toolTip = "A tab with writing in it goes to Recently Deleted."
+        menu.addItem(close)
+        return menu
+    }
+
     func showMoreMenu(from view: NSView) {
         let menu = NSMenu()
-        func add(_ title: String, _ action: Selector, key: String = "", on: Bool = false) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.target = self
-            item.state = on ? .on : .off
-            menu.addItem(item)
-        }
-        add("Float on Top", #selector(menuToggleFloating), on: note.floating)
-        add("Hide from Screen Sharing", #selector(menuToggleCapture), on: note.hiddenFromCapture)
+        menu.addItem(item("Float on Top", #selector(menuToggleFloating), on: note.floating))
+        menu.addItem(item("Hide from Screen Sharing", #selector(menuToggleCapture), on: note.hiddenFromCapture))
         menu.addItem(.separator())
-        add("Checklist", #selector(menuChecklist), key: "l")
+        menu.addItem(item("Checklist", #selector(menuChecklist), key: "l"))
+        menu.addItem(item("New Tab", #selector(menuNewPage), key: "t"))
         if note.dock == nil {
-            add(note.collapsed ? "Unfold" : "Fold", #selector(menuFold))
-            add("Dock to Left Edge", #selector(menuDockLeft))
-            add("Dock to Right Edge", #selector(menuDockRight))
+            menu.addItem(item(note.collapsed ? "Unfold" : "Fold", #selector(menuFold)))
+            menu.addItem(item("Dock to Left Edge", #selector(menuDockLeft)))
+            menu.addItem(item("Dock to Right Edge", #selector(menuDockRight)))
         } else {
-            add("Undock", #selector(menuUndock))
+            menu.addItem(item("Undock", #selector(menuUndock)))
+        }
+        let others = otherNotesMenu(#selector(menuSendPage(_:)), tag: note.current)
+        if !others.isEmpty {
+            let sub = NSMenu()
+            others.forEach(sub.addItem)
+            let moveTo = item(note.pages.count > 1 ? "Move This Tab to" : "Move Into Another Note", nil)
+            moveTo.submenu = sub
+            menu.addItem(moveTo)
         }
         menu.addItem(.separator())
-        add("Copy as Markdown", #selector(menuCopyMarkdown))
-        add("Export as Markdown…", #selector(menuExport))
+        menu.addItem(item("Copy as Markdown", #selector(menuCopyMarkdown)))
+        menu.addItem(item("Export as Markdown…", #selector(menuExport)))
         menu.addItem(.separator())
-        add("Delete Note", #selector(menuDelete))
+        menu.addItem(item("Delete Note", #selector(menuDelete)))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
+    }
+
+    @objc private func menuNewPage() { newPage() }
+    @objc private func menuNewNote() { app?.newNote() }
+
+    @objc private func menuOpenNote(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        app?.openNote(id)
+    }
+
+    @objc private func menuDetachPage(_ sender: NSMenuItem) { detachPage(sender.tag) }
+    @objc private func menuClosePage(_ sender: NSMenuItem) { closePage(sender.tag) }
+
+    @objc private func menuSendPage(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        sendPage(sender.tag, to: id)
     }
 
     @objc private func menuToggleFloating() { toggleFloating() }
@@ -599,7 +851,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func menuCopyMarkdown() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(NoteText.toMarkdown(note.text), forType: .string)
+        NSPasteboard.general.setString(NoteText.markdown(for: note), forType: .string)
     }
 
     @objc private func menuExport() { app?.exportNote(note) }

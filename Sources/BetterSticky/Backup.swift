@@ -88,7 +88,7 @@ enum Backups {
             var n = 2
             while used.contains(name.lowercased()) { name = "\(NoteText.fileName(for: note)) \(n)"; n += 1 }
             used.insert(name.lowercased())
-            try NoteText.toMarkdown(note.text).write(to: dir.appendingPathComponent(name + ".md"), atomically: true, encoding: .utf8)
+            try NoteText.markdown(for: note).write(to: dir.appendingPathComponent(name + ".md"), atomically: true, encoding: .utf8)
         }
         return notes.count
     }

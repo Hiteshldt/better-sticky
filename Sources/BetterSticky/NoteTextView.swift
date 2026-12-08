@@ -7,8 +7,10 @@ final class NoteTextView: NSTextView {
         didSet { if oldValue != fontSize { restyle() } }
     }
 
+    var placeholder = "Write something…"
     private var formatting = false
     private var typedSpace = false
+    private var showedPlaceholder = true
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     static func makeScrollable() -> (NSScrollView, NoteTextView) {
@@ -50,6 +52,18 @@ final class NoteTextView: NSTextView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        showedPlaceholder = string.isEmpty
+        guard string.isEmpty else { return }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        (placeholder as NSString).draw(at: NSPoint(x: origin.x + padding, y: origin.y), withAttributes: [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor.tertiaryLabelColor
+        ])
+    }
+
     // MARK: Editing
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -65,6 +79,7 @@ final class NoteTextView: NSTextView {
             restyle()
             formatting = false
         }
+        if string.isEmpty != showedPlaceholder { needsDisplay = true }
         super.didChangeText()
     }
 

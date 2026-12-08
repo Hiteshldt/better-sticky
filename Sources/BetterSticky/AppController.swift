@@ -95,9 +95,55 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.show(focus: focus)
     }
 
+    func openNote(_ id: UUID) {
+        guard let note = store.note(id) else { return }
+        open(note, focus: true)
+    }
+
+    /// A new note holding one tab taken from another, placed just beside it.
+    func makeNote(with page: NotePage, near frame: NSRect, color: NoteColor) {
+        let screen = NSScreen.screens.first { $0.frame.intersects(frame) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let visible = screen.visibleFrame
+        let dx: CGFloat = frame.midX > visible.midX ? -28 : 28
+        let f = DockGeometry.fit(frame.offsetBy(dx: dx, dy: -28), in: visible)
+        let note = Note(pages: [page], color: color, frame: Rect(f))
+        store.upsert(note)
+        open(note, focus: true)
+    }
+
+    /// Adds a tab to another note and brings that note up.
+    func move(_ page: NotePage, toNote id: UUID) {
+        if let controller = controllers[id] {
+            controller.receive(page)
+            controller.show(focus: true)
+        } else if var target = store.note(id) {
+            target.pages.append(page)
+            target.current = target.pages.count - 1
+            target.isOpen = true
+            target.updated = Date()
+            store.upsert(target)
+            open(target, focus: true)
+        }
+    }
+
+    /// A closed tab with writing in it, kept in Recently Deleted as a note of its own.
+    func trash(_ page: NotePage, from note: Note) {
+        var copy = Note(pages: [page], color: note.color, frame: note.frame)
+        copy.deletedAt = Date()
+        copy.isOpen = false
+        store.upsert(copy)
+    }
+
+    /// Removes a note whose writing now lives in another note.
+    func discard(_ controller: NoteController) {
+        controller.teardown(animated: true)
+        controllers[controller.id] = nil
+        store.remove(controller.id)
+    }
+
     func closeNote(_ controller: NoteController) {
         var note = controller.note
-        controller.teardown()
+        controller.teardown(animated: true)
         controllers[note.id] = nil
         if note.isBlank {
             store.remove(note.id)
@@ -109,7 +155,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func deleteNote(_ controller: NoteController) {
         var note = controller.note
-        controller.teardown()
+        controller.teardown(animated: true)
         controllers[note.id] = nil
         if note.isBlank {
             store.remove(note.id)
@@ -193,7 +239,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.nameFieldStringValue = NoteText.fileName(for: note) + ".md"
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? NoteText.toMarkdown(note.text).write(to: url, atomically: true, encoding: .utf8)
+        try? NoteText.markdown(for: note).write(to: url, atomically: true, encoding: .utf8)
     }
 
     func exportAllMarkdown() {
@@ -332,15 +378,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             menu.addItem(.sectionHeader(title: "Notes"))
             for note in notes.prefix(25) {
-                let item = add(NoteText.title(note.text), #selector(openNoteItem(_:)))
+                let item = add(note.title, #selector(openNoteItem(_:)))
                 item.image = note.color.swatchImage(diameter: 10)
                 item.representedObject = note.id
+                var tips: [String] = []
+                if note.pages.count > 1 { tips.append("\(note.pages.count) tabs") }
                 if !note.isOpen {
                     item.attributedTitle = NSAttributedString(string: item.title, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
-                    item.toolTip = "Closed — click to open"
-                } else if note.dock != nil {
-                    item.toolTip = "Docked to the \(note.dock!.rawValue) edge"
+                    tips.append("Closed, click to open")
+                } else if let edge = note.dock {
+                    tips.append("Docked to the \(edge.rawValue) edge")
                 }
+                item.toolTip = tips.isEmpty ? nil : tips.joined(separator: " · ")
             }
         }
         menu.addItem(.separator())
@@ -354,7 +403,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !trash.isEmpty {
             let deleted = NSMenu()
             for note in trash.prefix(20) {
-                let item = add(NoteText.title(note.text), #selector(restoreItem(_:)), to: deleted)
+                let item = add(note.title, #selector(restoreItem(_:)), to: deleted)
                 item.image = note.color.swatchImage(diameter: 10)
                 item.representedObject = note.id
                 item.toolTip = "Click to restore"

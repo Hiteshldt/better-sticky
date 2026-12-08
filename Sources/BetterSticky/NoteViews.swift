@@ -1,6 +1,7 @@
 import AppKit
 
 let headerHeight: CGFloat = 26
+let pageBarHeight: CGFloat = 26
 
 /// Frame maths for notes, kept free of windows so it can be tested.
 enum DockGeometry {
@@ -50,15 +51,44 @@ enum DockGeometry {
     }
 }
 
+/// A view painted through its layer, so resizing never redraws it.
+class FilledView: NSView {
+    var fill: NSColor = .clear { didSet { needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance { self.layer?.backgroundColor = self.fill.cgColor }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 final class HeaderButton: NSButton {
-    init(symbol: String, tip: String, target: AnyObject, action: Selector) {
+    private var hovering = false { didSet { updateHighlight() } }
+
+    init(symbol: String, tip: String, target: AnyObject, action: Selector, pointSize: CGFloat = 11) {
         super.init(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
-        setSymbol(symbol, tip: tip)
+        setSymbol(symbol, tip: tip, pointSize: pointSize)
         isBordered = false
         imagePosition = .imageOnly
         imageScaling = .scaleNone
         contentTintColor = .secondaryLabelColor
         setButtonType(.momentaryChange)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.cornerCurve = .continuous
         self.target = target
         self.action = action
         alphaValue = 0
@@ -66,21 +96,35 @@ final class HeaderButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func setSymbol(_ symbol: String, tip: String) {
+    func setSymbol(_ symbol: String, tip: String, pointSize: CGFloat = 11) {
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold))
         toolTip = tip
     }
 
+    private func updateHighlight() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.layer?.backgroundColor = self.hovering ? NSColor.labelColor.withAlphaComponent(0.09).cgColor : nil
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// The note's top bar: drag handle, double-click to fold, and the controls that appear on hover.
-final class NoteHeaderView: NSView {
+final class NoteHeaderView: FilledView {
     weak var controller: NoteController?
 
     var color: NoteColor = .yellow {
-        didSet { needsDisplay = true; colorButton.contentTintColor = color.swatch }
+        didSet { fill = color.header; colorButton.contentTintColor = color.swatch }
     }
     var collapsed = false {
         didSet {
@@ -91,7 +135,7 @@ final class NoteHeaderView: NSView {
     var pinned = true {
         didSet { pinButton.setSymbol(pinned ? "pin.fill" : "pin.slash", tip: pinned ? "Floating on top" : "Not floating on top") }
     }
-    var docked = false { didSet { collapseButton.isHidden = docked } }
+    var docked = false { didSet { collapseButton.isHidden = docked; layoutControls() } }
 
     private var titleText = ""
     private var progressText = ""
@@ -99,15 +143,17 @@ final class NoteHeaderView: NSView {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let progressLabel = NSTextField(labelWithString: "")
-    private lazy var colorButton = HeaderButton(symbol: "circle.fill", tip: "Colour", target: self, action: #selector(colorTapped(_:)))
+    private lazy var colorButton = HeaderButton(symbol: "circle.fill", tip: "Colour", target: self, action: #selector(colorTapped(_:)), pointSize: 10)
+    private lazy var addButton = HeaderButton(symbol: "plus", tip: "New tab or note, or open another note", target: self, action: #selector(addTapped(_:)))
     private lazy var pinButton = HeaderButton(symbol: "pin.fill", tip: "Floating on top", target: self, action: #selector(pinTapped))
     private lazy var collapseButton = HeaderButton(symbol: "chevron.up", tip: "Fold", target: self, action: #selector(collapseTapped))
     private lazy var menuButton = HeaderButton(symbol: "ellipsis", tip: "More", target: self, action: #selector(menuTapped(_:)))
     private lazy var closeButton = HeaderButton(symbol: "xmark", tip: "Close note (find it again in the menu bar)", target: self, action: #selector(closeTapped))
-    private var controls: [HeaderButton] { [colorButton, pinButton, collapseButton, menuButton, closeButton] }
+    private var controls: [HeaderButton] { [colorButton, addButton, pinButton, collapseButton, menuButton, closeButton] }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        fill = color.header
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.textColor = .labelColor
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -119,13 +165,12 @@ final class NoteHeaderView: NSView {
         addSubview(progressLabel)
         controls.forEach(addSubview)
         colorButton.contentTintColor = color.swatch
-        colorButton.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Colour")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func update(title: String, progress: String) {
+        guard title != titleText || progress != progressText else { return }
         titleText = title
         progressText = progress
         updateLabels()
@@ -133,23 +178,15 @@ final class NoteHeaderView: NSView {
 
     func setHover(_ on: Bool) {
         hovering = on
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            controls.forEach { $0.animator().alphaValue = on ? 1 : 0 }
-        }
-        updateLabels()
+        Motion.fade(controls, to: on ? 1 : 0, duration: on ? 0.12 : 0.18)
+        Motion.fade([progressLabel], to: on ? 0 : 1, duration: 0.12)
     }
 
     private func updateLabels() {
         titleLabel.stringValue = titleText
         titleLabel.isHidden = !collapsed
         progressLabel.stringValue = progressText
-        progressLabel.isHidden = progressText.isEmpty || hovering
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        color.header.setFill()
-        bounds.fill()
+        progressLabel.isHidden = progressText.isEmpty
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) { layoutControls() }
@@ -158,11 +195,11 @@ final class NoteHeaderView: NSView {
         let h = bounds.height, s: CGFloat = 20, y = (h - s) / 2
         colorButton.frame = NSRect(x: 5, y: y, width: s, height: s)
         var x = bounds.width - 5 - s
-        for button in [closeButton, menuButton, collapseButton, pinButton] where !button.isHidden {
+        for button in [closeButton, menuButton, collapseButton, pinButton, addButton] where !button.isHidden {
             button.frame = NSRect(x: x, y: y, width: s, height: s)
-            x -= s
+            x -= s + 1
         }
-        titleLabel.frame = NSRect(x: 28, y: (h - 16) / 2, width: max(0, x + s - 32), height: 16)
+        titleLabel.frame = NSRect(x: 29, y: (h - 16) / 2, width: max(0, x + s - 32), height: 16)
         progressLabel.frame = NSRect(x: bounds.width - 62, y: (h - 14) / 2, width: 54, height: 14)
     }
 
@@ -190,10 +227,189 @@ final class NoteHeaderView: NSView {
     override func mouseUp(with event: NSEvent) { controller?.endDrag() }
 
     @objc private func colorTapped(_ sender: NSButton) { controller?.showColorMenu(from: sender) }
+    @objc private func addTapped(_ sender: NSButton) { controller?.showAddMenu(from: sender) }
     @objc private func pinTapped() { controller?.toggleFloating() }
     @objc private func collapseTapped() { controller?.toggleCollapse() }
     @objc private func menuTapped(_ sender: NSButton) { controller?.showMoreMenu(from: sender) }
     @objc private func closeTapped() { controller?.close() }
+}
+
+/// The row of tabs under the top bar, shown once a note has two or more.
+/// Click to switch, drag to reorder, × to close, right-click for more, double-click the empty space for a new tab.
+final class PageBarView: NSView {
+    weak var controller: NoteController?
+    var titles: [String] = [] { didSet { if oldValue != titles { needsDisplay = true } } }
+    var selected = 0 { didSet { if oldValue != selected { needsDisplay = true } } }
+
+    private enum Spot: Equatable { case page(Int), close(Int), plus }
+    private var hover: Spot?
+    private var dragging: Int?
+
+    private let inset: CGFloat = 6
+    private let gap: CGFloat = 3
+    private let plusWidth: CGFloat = 22
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
+    }
+
+    // MARK: Geometry
+
+    private var pageWidth: CGFloat {
+        let n = CGFloat(max(1, titles.count))
+        let room = bounds.width - inset * 2 - plusWidth - gap * n
+        return max(34, min(150, room / n))
+    }
+
+    private func pageRect(_ i: Int) -> NSRect {
+        NSRect(x: inset + CGFloat(i) * (pageWidth + gap), y: 4, width: pageWidth, height: bounds.height - 8)
+    }
+
+    private func closeRect(_ i: Int) -> NSRect {
+        let r = pageRect(i)
+        return NSRect(x: r.maxX - 18, y: r.midY - 7, width: 14, height: 14)
+    }
+
+    private var plusRect: NSRect {
+        let x = titles.isEmpty ? inset : pageRect(titles.count - 1).maxX + gap
+        return NSRect(x: min(x, bounds.width - plusWidth - 2), y: 4, width: plusWidth, height: bounds.height - 8)
+    }
+
+    private func spot(at p: NSPoint) -> Spot? {
+        if plusRect.contains(p) { return .plus }
+        for i in titles.indices where pageRect(i).contains(p) {
+            return showsClose(i) && closeRect(i).insetBy(dx: -2, dy: -2).contains(p) ? .close(i) : .page(i)
+        }
+        return nil
+    }
+
+    private func showsClose(_ i: Int) -> Bool {
+        guard titles.count > 1, pageWidth >= 60 else { return false }
+        if case .page(let h) = hover, h == i { return true }
+        if case .close(let h) = hover, h == i { return true }
+        return false
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.07).setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        for (i, title) in titles.enumerated() {
+            let r = pageRect(i)
+            let isSelected = i == selected
+            let hovered = hover == .page(i) || hover == .close(i)
+            if isSelected || hovered {
+                NSColor.labelColor.withAlphaComponent(isSelected ? 0.11 : 0.05).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+            }
+            let close = showsClose(i)
+            var textRect = r.insetBy(dx: 8, dy: 0)
+            if close { textRect.size.width -= 12 }
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: isSelected ? .semibold : .regular),
+                .foregroundColor: isSelected ? NSColor.labelColor : NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph
+            ]
+            (title as NSString).draw(with: NSRect(x: textRect.minX, y: r.midY - 7, width: max(0, textRect.width), height: 15),
+                                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
+            if close {
+                let c = closeRect(i)
+                if hover == .close(i) {
+                    NSColor.labelColor.withAlphaComponent(0.12).setFill()
+                    NSBezierPath(ovalIn: c).fill()
+                }
+                drawCross(in: c.insetBy(dx: 4, dy: 4), diagonal: true)
+            }
+        }
+        let p = plusRect
+        if hover == .plus {
+            NSColor.labelColor.withAlphaComponent(0.07).setFill()
+            NSBezierPath(roundedRect: p, xRadius: 6, yRadius: 6).fill()
+        }
+        drawCross(in: NSRect(x: p.midX - 4.5, y: p.midY - 4.5, width: 9, height: 9), diagonal: false)
+    }
+
+    private func drawCross(in r: NSRect, diagonal: Bool) {
+        let path = NSBezierPath()
+        path.lineWidth = 1.4
+        path.lineCapStyle = .round
+        if diagonal {
+            path.move(to: NSPoint(x: r.minX, y: r.minY)); path.line(to: NSPoint(x: r.maxX, y: r.maxY))
+            path.move(to: NSPoint(x: r.minX, y: r.maxY)); path.line(to: NSPoint(x: r.maxX, y: r.minY))
+        } else {
+            path.move(to: NSPoint(x: r.midX, y: r.minY)); path.line(to: NSPoint(x: r.midX, y: r.maxY))
+            path.move(to: NSPoint(x: r.minX, y: r.midY)); path.line(to: NSPoint(x: r.maxX, y: r.midY))
+        }
+        NSColor.secondaryLabelColor.setStroke()
+        path.stroke()
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    private func setHover(_ spot: Spot?) {
+        guard spot != hover else { return }
+        hover = spot
+        needsDisplay = true
+    }
+
+    override func mouseMoved(with event: NSEvent) { setHover(spot(at: convert(event.locationInWindow, from: nil))) }
+    override func mouseEntered(with event: NSEvent) { setHover(spot(at: convert(event.locationInWindow, from: nil))) }
+    override func mouseExited(with event: NSEvent) { setHover(nil) }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        switch spot(at: p) {
+        case .plus?: controller?.newPage()
+        case .close(let i)?: controller?.closePage(i)
+        case .page(let i)?:
+            controller?.selectPage(i)
+            dragging = i
+        case nil:
+            if event.clickCount == 2 { controller?.newPage() }
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let from = dragging, titles.count > 1 else { return }
+        let x = convert(event.locationInWindow, from: nil).x
+        let to = min(max(Int((x - inset) / (pageWidth + gap)), 0), titles.count - 1)
+        guard to != from else { return }
+        controller?.movePage(from: from, to: to)
+        dragging = to
+        hover = .page(to)
+    }
+
+    override func mouseUp(with event: NSEvent) { dragging = nil }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let p = convert(event.locationInWindow, from: nil)
+        switch spot(at: p) {
+        case .page(let i)?, .close(let i)?: return controller?.pageMenu(for: i)
+        default: return nil
+        }
+    }
 }
 
 /// The slim tab a docked note shrinks to.
@@ -202,6 +418,14 @@ final class DockTabView: NSView {
     var color: NoteColor = .yellow { didSet { needsDisplay = true } }
     var edge: DockEdge = .left { didSet { needsDisplay = true } }
     var title = "" { didSet { if oldValue != title { needsDisplay = true } } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
 
     override func draw(_ dirtyRect: NSRect) {
         color.fill.setFill()
@@ -248,6 +472,14 @@ final class ResizeGripView: NSView {
     weak var controller: NoteController?
     var mirrored = false { didSet { needsDisplay = true; window?.invalidateCursorRects(for: self) } }
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
     override func draw(_ dirtyRect: NSRect) {
         NSColor.tertiaryLabelColor.setStroke()
         let path = NSBezierPath()
@@ -280,94 +512,172 @@ final class ResizeGripView: NSView {
     override func mouseUp(with event: NSEvent) { controller?.endResize() }
 }
 
-/// Holds the note (header, text, grip) and the docked tab, and swaps between them.
-final class NoteRootView: NSView {
-    enum Mode { case note, tab }
-
-    weak var controller: NoteController? {
-        didSet {
-            header.controller = controller
-            grip.controller = controller
-            tab.controller = controller
-        }
-    }
-
+/// Everything inside an open note: top bar, tabs, text and the resize grip.
+final class NoteCardView: NSView {
     let header = NoteHeaderView(frame: NSRect(x: 0, y: 0, width: 260, height: headerHeight))
+    let pageBar = PageBarView(frame: NSRect(x: 0, y: 0, width: 260, height: pageBarHeight))
     let scroll: NSScrollView
     let textView: NoteTextView
     let grip = ResizeGripView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
-    let tab = DockTabView(frame: .zero)
 
-    var mode: Mode = .note { didSet { if oldValue != mode { refresh() } } }
-    /// Hides the contents (but keeps the coloured card) while the window animates between shapes.
-    var contentHidden = false { didSet { if oldValue != contentHidden { refresh() } } }
-    var collapsed = false { didSet { header.collapsed = collapsed; if oldValue != collapsed { refresh() } } }
-    var dockEdge: DockEdge? {
+    var showsPages = false {
         didSet {
-            tab.edge = dockEdge ?? .left
-            header.docked = dockEdge != nil
-            grip.mirrored = dockEdge == .right
-            refresh()
+            guard oldValue != showsPages else { return }
+            pageBar.isHidden = !showsPages || collapsed
+            pageBar.alphaValue = 1
+            layoutParts()
         }
     }
-    var color: NoteColor = .yellow {
-        didSet { header.color = color; tab.color = color; needsDisplay = true }
-    }
-    private var hovering = false
+    private(set) var collapsed = false
+    var gripOnLeft = false { didSet { grip.mirrored = gripOnLeft; layoutParts() } }
 
     override init(frame: NSRect) {
         (scroll, textView) = NoteTextView.makeScrollable()
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
+        pageBar.isHidden = true
+        grip.alphaValue = 0
         addSubview(scroll)
+        addSubview(pageBar)
         addSubview(header)
         addSubview(grip)
-        addSubview(tab)
-        refresh()
+        layoutParts()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard mode == .note else { return }
-        color.fill.setFill()
-        bounds.fill()
-    }
+    override func resizeSubviews(withOldSize oldSize: NSSize) { layoutParts() }
 
-    override func resizeSubviews(withOldSize oldSize: NSSize) { layoutContent() }
-
-    func layoutContent() {
+    func layoutParts() {
         let b = bounds
-        tab.frame = b
-        // While the card is morphing (or is a tab) the contents keep their last layout.
-        guard mode == .note, !contentHidden, b.width >= DockGeometry.minNoteSize.width - 1 else { return }
         header.frame = NSRect(x: 0, y: b.height - headerHeight, width: b.width, height: headerHeight)
         header.layoutControls()
-        if !collapsed {
-            scroll.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - headerHeight))
+        // Folded down to the top bar: the body keeps its last layout, ready for unfolding.
+        guard b.height > headerHeight + 8 else { return }
+        var top = b.height - headerHeight
+        if showsPages {
+            pageBar.frame = NSRect(x: 0, y: top - pageBarHeight, width: b.width, height: pageBarHeight)
+            top -= pageBarHeight
         }
+        scroll.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, top))
         let g: CGFloat = 16
-        grip.frame = dockEdge == .right ? NSRect(x: 0, y: 0, width: g, height: g) : NSRect(x: b.width - g, y: 0, width: g, height: g)
+        grip.frame = gripOnLeft ? NSRect(x: 0, y: 0, width: g, height: g) : NSRect(x: b.width - g, y: 0, width: g, height: g)
     }
 
-    private func refresh() {
-        let showNote = mode == .note && !contentHidden
-        tab.isHidden = mode != .tab
-        header.isHidden = !showNote
-        scroll.isHidden = !showNote || collapsed
-        grip.isHidden = !showNote || collapsed || !hovering
-        if let layer {
-            switch dockEdge {
-            case .left?: layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-            case .right?: layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-            case nil: layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+    private var body: [NSView] { showsPages ? [scroll, pageBar] : [scroll] }
+
+    func setCollapsed(_ on: Bool, animated: Bool) {
+        collapsed = on
+        header.collapsed = on
+        grip.isHidden = on
+        let views = body
+        if on {
+            Motion.fade(views, to: 0, duration: animated ? 0.14 : 0) { [weak self] in
+                guard let self, self.collapsed else { return }
+                views.forEach { $0.isHidden = true }
             }
+        } else {
+            views.forEach { view in
+                if view.isHidden || !animated { view.alphaValue = animated ? 0 : 1 }
+                view.isHidden = false
+            }
+            Motion.fade(views, to: 1, duration: animated ? 0.26 : 0)
         }
-        needsDisplay = true
-        layoutContent()
+    }
+}
+
+/// The note's window content: the coloured card, and the docked tab. Swaps between them with a crossfade.
+final class NoteRootView: FilledView {
+    enum Mode { case note, tab }
+
+    /// While the window animates, the card keeps this size and rides along the inner side,
+    /// so the note slides like a drawer instead of squashing its text.
+    struct Pin {
+        var size: NSSize
+        var anchorRight: Bool
+    }
+
+    weak var controller: NoteController? {
+        didSet {
+            card.header.controller = controller
+            card.pageBar.controller = controller
+            card.grip.controller = controller
+            tab.controller = controller
+        }
+    }
+
+    let card = NoteCardView(frame: NSRect(x: 0, y: 0, width: 260, height: 230))
+    let tab = DockTabView(frame: NSRect(origin: .zero, size: DockGeometry.tabSize))
+    private(set) var mode: Mode = .note
+    var pin: Pin? { didSet { layoutChildren() } }
+
+    var dockEdge: DockEdge? {
+        didSet {
+            tab.edge = dockEdge ?? .left
+            card.header.docked = dockEdge != nil
+            card.gripOnLeft = dockEdge == .right
+            updateCorners()
+            layoutChildren()
+        }
+    }
+    var color: NoteColor = .yellow {
+        didSet { fill = color.fill; card.header.color = color; tab.color = color }
+    }
+    private var hovering = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fill = color.fill
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        addSubview(card)
+        addSubview(tab)
+        setMode(.note, animated: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) { layoutChildren() }
+
+    func layoutChildren() {
+        let b = bounds
+        if let pin {
+            card.frame = NSRect(x: pin.anchorRight ? b.width - pin.size.width : 0, y: b.height - pin.size.height,
+                                width: pin.size.width, height: pin.size.height)
+        } else if mode == .note {
+            card.frame = b
+        }
+        // The tab stays on the screen edge, at the top.
+        let t = DockGeometry.tabSize
+        tab.frame = NSRect(x: dockEdge == .right ? b.width - t.width : 0, y: b.height - t.height, width: t.width, height: t.height)
+    }
+
+    func setMode(_ new: Mode, animated: Bool, duration: Double = 0.2) {
+        mode = new
+        let show: NSView = new == .note ? card : tab
+        let hide: NSView = new == .note ? tab : card
+        layoutChildren()
+        show.isHidden = false
+        guard animated, !Motion.reduced else {
+            show.alphaValue = 1
+            hide.alphaValue = 0
+            hide.isHidden = true
+            return
+        }
+        hide.isHidden = false
+        Motion.fade([show], to: 1, duration: duration)
+        Motion.fade([hide], to: 0, duration: duration * 0.7) { [weak self] in
+            if self?.mode == new { hide.isHidden = true }
+        }
+    }
+
+    private func updateCorners() {
+        switch dockEdge {
+        case .left?: layer?.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        case .right?: layer?.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        case nil: layer?.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        }
     }
 
     override func updateTrackingAreas() {
@@ -376,15 +686,13 @@ final class NoteRootView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        header.setHover(true)
-        refresh()
-    }
+    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseExited(with event: NSEvent) { setHover(false) }
 
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        header.setHover(false)
-        refresh()
+    private func setHover(_ on: Bool) {
+        guard on != hovering else { return }
+        hovering = on
+        card.header.setHover(on)
+        Motion.fade([card.grip], to: on ? 1 : 0, duration: 0.15)
     }
 }

@@ -30,6 +30,53 @@ final class NoteTextTests: XCTestCase {
     }
 }
 
+final class TabTests: XCTestCase {
+    func testVersionOneNoteBecomesOneTab() throws {
+        let json = #"{"notes":[{"text":"Groceries\n☐ milk"}]}"#
+        let note = try XCTUnwrap(Store.decode(Data(json.utf8)).first)
+        XCTAssertEqual(note.pages.count, 1)
+        XCTAssertEqual(note.text, "Groceries\n☐ milk")
+        XCTAssertEqual(note.current, 0)
+    }
+
+    func testTabsSurviveSaving() throws {
+        var note = Note(pages: [NotePage(text: "Work"), NotePage(text: "Home"), NotePage()], frame: Rect(x: 0, y: 0, w: 260, h: 230))
+        note.current = 1
+        note.text = "Home\n☐ bins"
+        let data = try Store.encoder.encode(Library(notes: [note]))
+        let back = try XCTUnwrap(Store.decode(data).first)
+        XCTAssertEqual(back.pages.map(\.text), ["Work", "Home\n☐ bins", ""])
+        XCTAssertEqual(back.current, 1)
+        // Version 1.0 reads `text`: it still gets every tab.
+        let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let first = (raw?["notes"] as? [[String: Any]])?.first
+        XCTAssertEqual(first?["text"] as? String, "Work\n\nHome\n☐ bins\n\n")
+    }
+
+    func testBadCurrentIndexIsClamped() throws {
+        let json = #"{"notes":[{"pages":[{"text":"a"},{"text":"b"}],"current":7}]}"#
+        let note = try XCTUnwrap(Store.decode(Data(json.utf8)).first)
+        XCTAssertEqual(note.current, 1)
+        XCTAssertEqual(note.text, "b")
+    }
+
+    func testTitleAndBlankLookAtEveryTab() {
+        var note = Note(pages: [NotePage(), NotePage(text: "Second")], frame: Rect(x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(note.title, "Second")
+        XCTAssertFalse(note.isBlank)
+        note.pages = [NotePage(text: "  "), NotePage()]
+        XCTAssertTrue(note.isBlank)
+        XCTAssertEqual(note.pages[1].title, "New Tab")
+        note.pages = []
+        XCTAssertEqual(note.pages.count, 1, "a note always keeps one tab")
+    }
+
+    func testMarkdownJoinsTabsWithARule() {
+        let note = Note(pages: [NotePage(text: "A\n☐ x"), NotePage(), NotePage(text: "B")], frame: Rect(x: 0, y: 0, w: 1, h: 1))
+        XCTAssertEqual(NoteText.markdown(for: note), "A\n- [ ] x\n\n---\n\nB")
+    }
+}
+
 final class StoreTests: XCTestCase {
     private var folder: URL!
 

@@ -59,6 +59,7 @@ private struct GeneralTab: View {
                     Text("Hover").tag(true)
                     Text("Click").tag(false)
                 }
+                Toggle("Show text formatting when selecting text", isOn: $prefs.showFormatBar)
             }
             Section("Shortcuts (work in every app)") {
                 LabeledContent("New note") { ShortcutRecorder(shortcut: $prefs.newNoteShortcut) }

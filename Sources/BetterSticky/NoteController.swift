@@ -8,7 +8,10 @@ final class NotePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown { orderFrontRegardless() }
+        if event.type == .leftMouseDown {
+            orderFrontRegardless()
+            controller?.noteClicked()
+        }
         // ⌃Tab and ⌃⇧Tab switch tabs (the text view would otherwise take them).
         if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.contains(.control), let controller {
             controller.cyclePage(event.modifierFlags.contains(.shift) ? -1 : 1)
@@ -53,6 +56,16 @@ final class NotePanel: NSPanel {
             case "l":
                 controller?.textView.toggleChecklist()
                 return true
+            case "b":
+                return format { $0.toggle(.bold) }
+            case "i":
+                return format { $0.toggle(.italic) }
+            case "u":
+                return format { $0.toggle(.underline) }
+            case "=", "+":
+                return format { $0.stepSize(1) }
+            case "-":
+                return format { $0.stepSize(-1) }
             default:
                 // ⌘1 … ⌘8 pick a tab, ⌘9 the last one, as in a browser.
                 if let n = Int(key), (1...9).contains(n), let controller {
@@ -74,6 +87,10 @@ final class NotePanel: NSPanel {
             case "t":
                 controller?.reopenClosedPage()
                 return true
+            case "x":
+                return format { $0.toggle(.strike) }
+            case "=", "+":
+                return format { $0.stepSize(1) }
             case "w":
                 controller?.close()
                 return true
@@ -85,6 +102,14 @@ final class NotePanel: NSPanel {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// Formatting shortcuts work while typing in the note.
+    private func format(_ change: (NoteTextView) -> Void) -> Bool {
+        guard let controller, firstResponder === controller.textView else { return false }
+        change(controller.textView)
+        controller.formatBar.update()
+        return true
     }
 
     private func perform(_ action: Selector) -> Bool {
@@ -100,6 +125,9 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     weak var app: AppController?
 
     private(set) var peeking = false
+    /// True once a note that slid out of the edge was clicked or opened to type in. Until then it slides back
+    /// as soon as the pointer leaves, so a hover that was only a look closes straight away.
+    private var peekEngaged = false
     private let mover = FrameAnimator()
     /// False while fading out, so a fade that finishes late doesn't hide a note that was shown again.
     private var wantsVisible = false
@@ -113,6 +141,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var resizeStartMouse = NSPoint.zero
     private var resizeStartFrame = NSRect.zero
     private let preview = DockPreview()
+    private(set) lazy var formatBar = FormatBar(textView: textView)
     /// Tabs closed with writing in them, newest last, for ⇧⌘T. `trashID` is the copy kept in Recently Deleted.
     private var closedPages: [(page: NotePage, index: Int, trashID: UUID?)] = []
     private var hoverWork: DispatchWorkItem?
@@ -156,6 +185,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         root.controller = self
         textView.delegate = self
+        textView.onMouseUp = { [weak self] in self?.formatBar.update() }
         applyAppearance()
         root.dockEdge = note.dock
         loadPage()
@@ -202,6 +232,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func hideWindow() {
         wantsVisible = false
+        formatBar.hide()
         stopPeekWatch()
         hoverWork?.cancel()
         if peeking {
@@ -224,6 +255,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         wantsVisible = false
         mover.stop()
         preview.close()
+        formatBar.close()
         stopPeekWatch()
         hoverWork?.cancel()
         textView.delegate = nil
@@ -323,6 +355,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func toggleCollapse() {
         guard note.dock == nil else { return }
+        formatBar.hide()
         note.collapsed.toggle()
         save()
         if note.collapsed, panel.firstResponder === textView { panel.makeFirstResponder(nil) }
@@ -388,10 +421,11 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         guard let edge = note.dock else { return }
         hoverWork?.cancel()
         if peeking {
-            if focus { focusText() }
+            if focus { peekEngaged = true; focusText() }
             return
         }
         peeking = true
+        peekEngaged = focus
         root.pin = .init(size: fullSize, anchorRight: edge == .left)
         root.setMode(.note, animated: true, duration: 0.22)
         panel.orderFrontRegardless()
@@ -404,14 +438,21 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         startPeekWatch()
     }
 
-    func retract(force: Bool = false) {
+    /// A click inside an open docked note keeps it open while you work in it.
+    func noteClicked() {
+        if peeking { peekEngaged = true }
+    }
+
+    func retract(force: Bool = false, fast: Bool = false) {
         guard let edge = note.dock, peeking, dragMode == .none else { return }
         if force, panel.firstResponder === textView { panel.makeFirstResponder(nil) }
+        formatBar.hide()
         peeking = false
+        peekEngaged = false
         stopPeekWatch()
         root.pin = .init(size: panel.frame.size, anchorRight: edge == .left)
-        root.setMode(.tab, animated: true, duration: 0.16)
-        move(to: targetFrame(), duration: 0.36) { [weak self] in
+        root.setMode(.tab, animated: true, duration: fast ? 0.12 : 0.16)
+        move(to: targetFrame(), duration: fast ? 0.26 : 0.36) { [weak self] in
             guard let self, self.note.dock != nil, !self.peeking else { return }
             self.root.pin = nil
         }
@@ -429,7 +470,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func startPeekWatch() {
         stopPeekWatch()
         outsideSince = nil
-        peekTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+        peekTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             DispatchQueue.main.async { self?.checkPeek() }
         }
     }
@@ -442,19 +483,20 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     private func checkPeek() {
         guard peeking else { stopPeekWatch(); return }
-        let inside = panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
-        if inside || panel.isKeyWindow || dragMode != .none || NSEvent.pressedMouseButtons != 0 {
+        let inside = panel.frame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
+        if inside || (peekEngaged && panel.isKeyWindow) || dragMode != .none || NSEvent.pressedMouseButtons != 0 {
             outsideSince = nil
             return
         }
         if let since = outsideSince {
-            if Date().timeIntervalSince(since) > 0.45 { retract() }
+            if Date().timeIntervalSince(since) > (peekEngaged ? 0.45 : 0.08) { retract(fast: !peekEngaged) }
         } else {
             outsideSince = Date()
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        formatBar.hide()
         if peeking { outsideSince = nil }
     }
 
@@ -504,6 +546,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func beginDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
         hoverWork?.cancel()
+        formatBar.hide()
         mover.stop()
         root.pin = nil
         dragStartMouse = mouse
@@ -515,6 +558,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// Grabbing the colour dot shrinks the note to its tab under the pointer, so even a big note is easy to carry to an edge.
     func beginChipDrag(at mouse: NSPoint = NSEvent.mouseLocation) {
         hoverWork?.cancel()
+        formatBar.hide()
         stopPeekWatch()
         mover.stop()
         if panel.firstResponder === textView { panel.makeFirstResponder(nil) }
@@ -635,6 +679,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     // MARK: Resizing
 
     func beginResize() {
+        formatBar.hide()
         mover.stop()
         root.pin = nil
         resizeStartMouse = NSEvent.mouseLocation
@@ -676,8 +721,13 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         note.text = textView.string
+        note.pages[note.current].styles = textView.styleRuns
         refreshLabels()
         save()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        formatBar.update()
     }
 
     // MARK: Tabs
@@ -688,9 +738,13 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     /// Puts the current tab's text in the editor.
     private func loadPage() {
+        formatBar.hide()
         let text = note.text
+        var typing = textView.typingAttributes
+        NSAttributedString.Key.noteStyleKeys.forEach { typing[$0] = nil }
+        textView.typingAttributes = typing
         textView.string = text
-        textView.restyle()
+        textView.apply(note.pages[note.current].styles)
         let length = (text as NSString).length
         var sel = selections[note.pages[note.current].id] ?? NSRange(location: 0, length: 0)
         sel.location = min(sel.location, length)

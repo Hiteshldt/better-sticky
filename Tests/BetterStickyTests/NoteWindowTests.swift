@@ -55,7 +55,7 @@ final class NoteWindowTests: XCTestCase {
         XCTAssertEqual(c.root.mode, .tab)
         XCTAssertTrue(c.root.card.isHidden)
 
-        c.peek(focus: false)
+        c.peek(focus: true)  // as if clicked: a hover-only peek closes once the pointer (outside, in tests) leaves
         wait(0.7)
         XCTAssertEqual(c.panel.frame.size, start.size)
         XCTAssertEqual(c.panel.frame.maxX, screen.maxX)
@@ -174,7 +174,7 @@ final class NoteDragAndKeyTests: XCTestCase {
         XCTAssertEqual(c.panel.frame.maxX, screen.maxX)
         XCTAssertEqual(c.note.frame.cg.size, NSSize(width: 600, height: 520))
 
-        c.peek(focus: false)
+        c.peek(focus: true)
         wait(0.7)
         XCTAssertEqual(c.panel.frame.size, NSSize(width: 600, height: 520))
         XCTAssertEqual(c.root.mode, .note)
@@ -226,5 +226,25 @@ final class NoteDragAndKeyTests: XCTestCase {
         XCTAssertEqual(c.note.current, 0)
         XCTAssertEqual(c.textView.string, "One")
         XCTAssertFalse(c.canReopenPage)
+    }
+}
+
+final class HoverPeekTests: XCTestCase {
+    /// Opened by hovering and never clicked: it slides back straight away once the pointer is elsewhere.
+    func testHoverPeekClosesQuicklyWhenThePointerIsAway() throws {
+        _ = NSApplication.shared
+        let nsScreen = try XCTUnwrap(NSScreen.main)
+        let screen = nsScreen.visibleFrame
+        // Dock on the edge the pointer is furthest from, so it is surely outside the open note.
+        let edge: DockEdge = NSEvent.mouseLocation.x > screen.midX ? .left : .right
+        let c = NoteController(note: Note(text: "Hover", frame: Rect(NSRect(x: screen.midX, y: screen.midY, width: 280, height: 220))), app: nil)
+        defer { c.teardown() }
+        c.show(focus: false)
+        c.dock(edge, screen: nsScreen, centerY: screen.midY)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        c.peek(focus: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+        XCTAssertFalse(c.peeking, "closed within about half a second of opening")
+        XCTAssertEqual(c.panel.frame.size, DockGeometry.tabSize)
     }
 }

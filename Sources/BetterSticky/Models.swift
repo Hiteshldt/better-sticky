@@ -29,20 +29,93 @@ struct Rect: Codable, Equatable {
     var cg: CGRect { CGRect(x: x, y: y, width: w, height: h) }
 }
 
+/// Colours for text picked from the format bar. They follow light and dark mode.
+enum TextColor: String, Codable, CaseIterable {
+    case red, orange, green, blue, purple, gray
+
+    var name: String { rawValue.capitalized }
+}
+
+/// Formatting picked by hand for part of a tab's text.
+struct TextStyle: Equatable {
+    var bold = false
+    var italic = false
+    var underline = false
+    var strike = false
+    var color: TextColor?
+    /// -1 is smaller than normal; 1, 2 and 3 are bigger.
+    var size = 0
+
+    static let sizes = -1...3
+    var isPlain: Bool { self == TextStyle() }
+}
+
+/// A stretch of a tab's text with a style. Kept beside the plain text, so the text itself stays plain
+/// for search, Markdown and older versions of the app.
+struct StyleRun: Codable, Equatable {
+    var at: Int
+    var len: Int
+    var style: TextStyle
+
+    init(at: Int, len: Int, style: TextStyle) {
+        self.at = at; self.len = len; self.style = style
+    }
+
+    private enum CodingKeys: String, CodingKey { case at, len, b, i, u, s, c, z }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        at = max(0, ((try? c.decodeIfPresent(Int.self, forKey: .at)) ?? nil) ?? 0)
+        len = max(0, ((try? c.decodeIfPresent(Int.self, forKey: .len)) ?? nil) ?? 0)
+        style = TextStyle(
+            bold: ((try? c.decodeIfPresent(Bool.self, forKey: .b)) ?? nil) ?? false,
+            italic: ((try? c.decodeIfPresent(Bool.self, forKey: .i)) ?? nil) ?? false,
+            underline: ((try? c.decodeIfPresent(Bool.self, forKey: .u)) ?? nil) ?? false,
+            strike: ((try? c.decodeIfPresent(Bool.self, forKey: .s)) ?? nil) ?? false,
+            color: (try? c.decodeIfPresent(TextColor.self, forKey: .c)) ?? nil,
+            size: min(max(((try? c.decodeIfPresent(Int.self, forKey: .z)) ?? nil) ?? 0, TextStyle.sizes.lowerBound), TextStyle.sizes.upperBound))
+    }
+
+    // Only what is set is written, to keep notes.json small.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(at, forKey: .at)
+        try c.encode(len, forKey: .len)
+        if style.bold { try c.encode(true, forKey: .b) }
+        if style.italic { try c.encode(true, forKey: .i) }
+        if style.underline { try c.encode(true, forKey: .u) }
+        if style.strike { try c.encode(true, forKey: .s) }
+        try c.encodeIfPresent(style.color, forKey: .c)
+        if style.size != 0 { try c.encode(style.size, forKey: .z) }
+    }
+}
+
 /// One tab of a note.
 struct NotePage: Codable, Equatable, Identifiable {
     var id: UUID
     var text: String
+    var styles: [StyleRun] = []
 
-    init(text: String = "") {
+    init(text: String = "", styles: [StyleRun] = []) {
         id = UUID()
         self.text = text
+        self.styles = styles
     }
+
+    private enum CodingKeys: String, CodingKey { case id, text, styles }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = ((try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? nil) ?? UUID()
         text = ((try? c.decodeIfPresent(String.self, forKey: .text)) ?? nil) ?? ""
+        styles = ((try? c.decodeIfPresent([StyleRun].self, forKey: .styles)) ?? nil) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(text, forKey: .text)
+        if !styles.isEmpty { try c.encode(styles, forKey: .styles) }
     }
 
     var title: String { NoteText.title(text, empty: "New Tab") }
@@ -244,7 +317,53 @@ enum NoteText {
 
     /// The whole note as Markdown, tabs separated by a rule.
     static func markdown(for note: Note) -> String {
-        note.pages.filter { !$0.isBlank || note.pages.count == 1 }.map { toMarkdown($0.text) }.joined(separator: "\n\n---\n\n")
+        note.pages.filter { !$0.isBlank || note.pages.count == 1 }.map(markdown(for:)).joined(separator: "\n\n---\n\n")
+    }
+
+    /// One tab as Markdown: bold, italic and strikethrough become **, * and ~~. Colours, sizes and underlines have no Markdown and are left out.
+    static func markdown(for page: NotePage) -> String {
+        toMarkdown(withEmphasis(page.text, page.styles))
+    }
+
+    static func withEmphasis(_ text: String, _ runs: [StyleRun]) -> String {
+        let ns = text as NSString
+        let n = ns.length
+        guard n > 0, runs.contains(where: { $0.style.bold || $0.style.italic || $0.style.strike }) else { return text }
+        // Which marks each character carries: 1 bold, 2 italic, 4 strikethrough.
+        var marks = [UInt8](repeating: 0, count: n)
+        for run in runs {
+            let flags: UInt8 = (run.style.bold ? 1 : 0) | (run.style.italic ? 2 : 0) | (run.style.strike ? 4 : 0)
+            guard flags != 0 else { continue }
+            let lo = min(run.at, n), hi = min(run.at + run.len, n)
+            for k in lo..<hi { marks[k] |= flags }
+        }
+        func open(_ f: UInt8) -> String { (f & 1 != 0 ? "**" : "") + (f & 2 != 0 ? "*" : "") + (f & 4 != 0 ? "~~" : "") }
+        func close(_ f: UInt8) -> String { (f & 4 != 0 ? "~~" : "") + (f & 2 != 0 ? "*" : "") + (f & 1 != 0 ? "**" : "") }
+        var out = ""
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: n), options: [.byLines, .substringNotRequired]) { _, line, enclosing, _ in
+            // Marks go inside the list marker and around words, never around spaces, or Markdown won't read them.
+            var start = line.location
+            if let prefix = listPrefix(of: ns.substring(with: line)) { start += (prefix as NSString).length }
+            out += ns.substring(with: NSRange(location: line.location, length: start - line.location))
+            var k = start
+            while k < line.upperBound {
+                let f = marks[k]
+                var end = k
+                while end < line.upperBound, marks[end] == f { end += 1 }
+                let piece = ns.substring(with: NSRange(location: k, length: end - k))
+                let core = piece.trimmingCharacters(in: .whitespaces)
+                if f == 0 || core.isEmpty {
+                    out += piece
+                } else {
+                    let lead = piece.prefix(while: { $0 == " " || $0 == "\t" })
+                    let trail = String(piece.reversed().prefix(while: { $0 == " " || $0 == "\t" }))
+                    out += lead + open(f) + core + close(f) + trail
+                }
+                k = end
+            }
+            out += ns.substring(with: NSRange(location: line.upperBound, length: enclosing.upperBound - line.upperBound))
+        }
+        return out
     }
 
     static func fileName(for note: Note) -> String {

@@ -11,6 +11,7 @@ final class Prefs: ObservableObject {
     @Published var fontSize: Double { didSet { defaults.set(fontSize, forKey: "fontSize"); post() } }
     @Published var defaultColor: NoteColor { didSet { defaults.set(defaultColor.rawValue, forKey: "defaultColor") } }
     @Published var revealOnHover: Bool { didSet { defaults.set(revealOnHover, forKey: "revealOnHover") } }
+    @Published var showFormatBar: Bool { didSet { defaults.set(showFormatBar, forKey: "showFormatBar") } }
     @Published var keepBackups: Int { didSet { defaults.set(keepBackups, forKey: "keepBackups") } }
     @Published var newNoteShortcut: Shortcut? { didSet { save(newNoteShortcut, "newNoteShortcut"); post() } }
     @Published var toggleShortcut: Shortcut? { didSet { save(toggleShortcut, "toggleShortcut"); post() } }
@@ -18,12 +19,13 @@ final class Prefs: ObservableObject {
     private init() {
         defaults.register(defaults: [
             "opacity": 1.0, "fontSize": 14.0, "defaultColor": NoteColor.yellow.rawValue,
-            "revealOnHover": true, "keepBackups": 30
+            "revealOnHover": true, "showFormatBar": true, "keepBackups": 30
         ])
         opacity = defaults.double(forKey: "opacity")
         fontSize = defaults.double(forKey: "fontSize")
         defaultColor = NoteColor(rawValue: defaults.string(forKey: "defaultColor") ?? "") ?? .yellow
         revealOnHover = defaults.bool(forKey: "revealOnHover")
+        showFormatBar = defaults.bool(forKey: "showFormatBar")
         keepBackups = max(1, defaults.integer(forKey: "keepBackups"))
         newNoteShortcut = Prefs.load("newNoteShortcut", fallback: .newNote)
         toggleShortcut = Prefs.load("toggleShortcut", fallback: .toggleAll)

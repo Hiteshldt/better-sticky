@@ -11,7 +11,6 @@ Free and open source · No account · Nothing leaves your Mac · macOS 14+ · Ap
 <a href="https://github.com/Hiteshldt/better-sticky/releases/latest/download/Better-Sticky.zip"><img src="https://img.shields.io/badge/Download_for_Mac-free-1f2328?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac" height="42"></a>
 
 [![Latest release](https://img.shields.io/github/v/release/Hiteshldt/better-sticky?label=latest&color=f5c542)](https://github.com/Hiteshldt/better-sticky/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Hiteshldt/better-sticky/total?color=7aa2f7)](https://github.com/Hiteshldt/better-sticky/releases)
 [![MIT licence](https://img.shields.io/badge/licence-MIT-9ece6a)](LICENSE)
 [![Support on Ko-fi](https://img.shields.io/badge/♥_Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/hiteshgupta)
 

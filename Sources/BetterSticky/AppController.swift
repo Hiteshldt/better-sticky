@@ -11,6 +11,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controllers: [UUID: NoteController] = [:]
     private var statusItem: NSStatusItem!
     private var settingsWindow: NSWindow?
+    private var notesWindow: NSWindow?
+    private lazy var library = NotesLibraryModel(store: store)
 
     // MARK: Lifecycle
 
@@ -95,9 +97,96 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.show(focus: focus)
     }
 
-    func openNote(_ id: UUID) {
-        guard let note = store.note(id) else { return }
+    func openNote(_ id: UUID, page: Int? = nil) {
+        guard var note = store.note(id), note.deletedAt == nil else { return }
+        if let controller = controllers[id] {
+            if let page { controller.selectPage(page) }
+            controller.show(focus: true)
+            return
+        }
+        if let page, note.pages.indices.contains(page) {
+            note.current = page
+            store.upsert(note)
+        }
         open(note, focus: true)
+    }
+
+    func closeNote(id: UUID) {
+        if let controller = controllers[id] {
+            closeNote(controller)
+        } else if var note = store.note(id), note.isOpen {
+            note.isOpen = false
+            store.upsert(note)
+        }
+    }
+
+    func deleteNote(id: UUID) {
+        if let controller = controllers[id] {
+            deleteNote(controller)
+        } else if var note = store.note(id), note.deletedAt == nil {
+            note.deletedAt = Date()
+            note.isOpen = false
+            store.upsert(note)
+        }
+    }
+
+    func restoreNote(id: UUID) {
+        guard var note = store.note(id), note.deletedAt != nil else { return }
+        note.deletedAt = nil
+        note.isOpen = true
+        store.upsert(note)
+        open(note, focus: true)
+    }
+
+    func deleteForever(id: UUID) {
+        guard let note = store.note(id), note.deletedAt != nil else { return }
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(note.title)” for good?"
+        alert.informativeText = "It can't be brought back after this (older daily backups still have it)."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.remove(id)
+    }
+
+    func setColor(id: UUID, _ color: NoteColor) {
+        if let controller = controllers[id] {
+            controller.setColor(color)
+        } else if var note = store.note(id) {
+            note.color = color
+            store.upsert(note)
+        }
+    }
+
+    /// The All Notes window: find, open, close, delete and restore notes, and open any tab.
+    @objc func showNotesManager() {
+        if notesWindow == nil {
+            let actions = NotesActions(
+                open: { [weak self] id, page in self?.openNote(id, page: page) },
+                close: { [weak self] in self?.closeNote(id: $0) },
+                delete: { [weak self] in self?.deleteNote(id: $0) },
+                restore: { [weak self] in self?.restoreNote(id: $0) },
+                deleteForever: { [weak self] in self?.deleteForever(id: $0) },
+                setColor: { [weak self] in self?.setColor(id: $0, $1) },
+                newNote: { [weak self] in self?.newNote() },
+                emptyTrash: { [weak self] in self?.emptyTrash() })
+            let window = NSWindow(contentViewController: NSHostingController(rootView: NotesManagerView(model: library, actions: actions)))
+            window.title = "All Notes"
+            window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            // Notes float, so this does too, or they would cover it.
+            window.level = .floating
+            window.hidesOnDeactivate = false
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            window.setContentSize(NSSize(width: 780, height: 520))
+            window.center()
+            window.setFrameAutosaveName("AllNotes")
+            notesWindow = window
+        }
+        library.refreshNow()
+        NSApp.activate()
+        notesWindow?.makeKeyAndOrderFront(nil)
     }
 
     /// A new note holding one tab taken from another, placed just beside it.
@@ -207,7 +296,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         open(note, focus: true)
     }
 
-    @objc private func emptyTrash() {
+    @objc func emptyTrash() {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Delete \(store.trash.count) notes for good?"
@@ -379,6 +468,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = add("New Note", #selector(newNote), shortcut: Prefs.shared.newNoteShortcut)
         let anyVisible = controllers.values.contains { $0.panel.isVisible }
         _ = add(anyVisible ? "Hide All Notes" : "Show All Notes", #selector(toggleAll), shortcut: Prefs.shared.toggleShortcut)
+        let manager = add("All Notes…", #selector(showNotesManager))
+        manager.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        manager.toolTip = "Find, open and manage every note and its tabs"
         menu.addItem(.separator())
 
         let notes = store.active.sorted { $0.updated > $1.updated }
@@ -386,7 +478,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = add("No notes yet", nil)
         } else {
             menu.addItem(.sectionHeader(title: "Notes"))
-            for note in notes.prefix(25) {
+            for note in notes.prefix(15) {
                 let item = add(note.title, #selector(openNoteItem(_:)))
                 item.image = note.color.swatchImage(diameter: 10)
                 item.representedObject = note.id
@@ -399,6 +491,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     tips.append("Docked to the \(edge.rawValue) edge")
                 }
                 item.toolTip = tips.isEmpty ? nil : tips.joined(separator: " · ")
+            }
+            if notes.count > 15 {
+                _ = add("All \(notes.count) Notes…", #selector(showNotesManager))
             }
         }
         menu.addItem(.separator())

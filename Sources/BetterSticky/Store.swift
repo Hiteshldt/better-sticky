@@ -3,6 +3,9 @@ import Foundation
 /// Keeps every note in one JSON file and writes it shortly after each change.
 /// A file that can't be read is never overwritten: it is moved aside and the last good copy is used.
 final class Store {
+    /// Posted (on the main queue) whenever a note is added, changed or removed.
+    static let didChange = Notification.Name("BetterStickyStoreDidChange")
+
     let folder: URL
     private(set) var notes: [Note] = []
     private(set) var isFirstLaunch = false
@@ -80,17 +83,23 @@ final class Store {
         } else {
             notes.append(note)
         }
-        scheduleSave()
+        changed()
     }
 
     func remove(_ id: UUID) {
         notes.removeAll { $0.id == id }
-        scheduleSave()
+        changed()
     }
 
     func replaceAll(_ newNotes: [Note]) {
         notes = newNotes
         saveNow()
+        NotificationCenter.default.post(name: Store.didChange, object: self)
+    }
+
+    private func changed() {
+        scheduleSave()
+        NotificationCenter.default.post(name: Store.didChange, object: self)
     }
 
     /// Notes in Recently Deleted for longer than `days` are removed for good.
@@ -98,7 +107,10 @@ final class Store {
         let cutoff = now.addingTimeInterval(-days * 86_400)
         let before = notes.count
         notes.removeAll { ($0.deletedAt ?? .distantFuture) < cutoff }
-        if notes.count != before { saveNow() }
+        if notes.count != before {
+            saveNow()
+            NotificationCenter.default.post(name: Store.didChange, object: self)
+        }
     }
 
     func encoded() -> Data {

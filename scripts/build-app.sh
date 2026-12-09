@@ -5,18 +5,20 @@ set -euo pipefail
 cd "${0:A:h:h}"
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
-swift build --disable-sandbox -c release
+# Universal: runs on Apple silicon and Intel Macs.
+swift build --disable-sandbox -c release --arch arm64 --arch x86_64
+BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/BetterSticky"
 
 NAME="Better Sticky"
 BUNDLE_ID="local.better.sticky"
-VERSION="1.2.0"
-BUILD="4"
+VERSION="1.3.0"
+BUILD="5"
 # Assemble where Spotlight never looks (.noindex), so a build copy is never listed beside the installed app.
 APP="$PWD/.build/app.noindex/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Replace the binary atomically so a copy that's still running isn't corrupted mid-flight.
-cp .build/release/BetterSticky "$APP/Contents/MacOS/BetterSticky.new"
+cp "$BIN" "$APP/Contents/MacOS/BetterSticky.new"
 mv -f "$APP/Contents/MacOS/BetterSticky.new" "$APP/Contents/MacOS/BetterSticky"
 
 rm -rf .build/BetterSticky.iconset
@@ -48,10 +50,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Sign with a local Apple Development identity when there is one, so macOS keeps the login item
-# across updates. Without one, sign ad hoc.
-IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ { print $2; exit }')
-codesign --force --sign "${IDENTITY:--}" "$APP"
+# For your own install, sign with your local Apple Development identity when there is one, so macOS keeps
+# the login item across updates. A release is signed ad hoc: a development certificate's name is your Apple ID
+# email, which shouldn't ship to everyone, and it doesn't help other Macs open the app anyway.
+# A Developer ID identity (from the paid Apple Developer Program) is used for releases when present.
+if [[ "${1:-}" == "--install" ]]; then
+  IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application|Apple Development/ { print $2; exit }')
+else
+  IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ { print $2; exit }')
+fi
+codesign --force --options runtime --sign "${IDENTITY:--}" "$APP"
 echo "Built: $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
@@ -69,6 +77,8 @@ else
   ZIP="$PWD/dist/Better-Sticky-$VERSION.zip"
   rm -f "$ZIP"
   ditto -c -k --keepParent "$APP" "$ZIP"
+  # The same zip under a fixed name, so .../releases/latest/download/Better-Sticky.zip always works.
+  cp "$ZIP" "$PWD/dist/Better-Sticky.zip"
   rm -rf "$APP"
-  echo "Zipped: $ZIP"
+  echo "Zipped: $ZIP (and dist/Better-Sticky.zip)"
 fi

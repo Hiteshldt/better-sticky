@@ -50,6 +50,9 @@ final class NotePanel: NSPanel {
             case "n":
                 AppController.shared?.newNote()
                 return true
+            case "o":
+                AppController.shared?.showNotesManager()
+                return true
             case "t":
                 controller?.newPage()
                 return true
@@ -911,6 +914,10 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func pickColor(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let color = NoteColor(rawValue: raw) else { return }
+        setColor(color)
+    }
+
+    func setColor(_ color: NoteColor) {
         note.color = color
         applyAppearance()
         save()
@@ -924,8 +931,12 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         if !others.isEmpty {
             menu.addItem(.separator())
             menu.addItem(.sectionHeader(title: "Open Another Note"))
-            others.forEach(menu.addItem)
+            others.prefix(10).forEach(menu.addItem)
         }
+        menu.addItem(.separator())
+        let all = item("All Notes…", #selector(menuAllNotes), key: "o")
+        all.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        menu.addItem(all)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
     }
 
@@ -990,6 +1001,7 @@ final class NoteController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func menuNewPage() { newPage() }
     @objc private func menuNewNote() { app?.newNote() }
+    @objc private func menuAllNotes() { app?.showNotesManager() }
 
     @objc private func menuOpenNote(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }

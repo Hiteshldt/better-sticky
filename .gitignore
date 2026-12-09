@@ -3,3 +3,5 @@ dist/
 .DS_Store
 *.xcuserstate
 .vscode/
+.claude/
+marketing/

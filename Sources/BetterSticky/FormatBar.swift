@@ -166,11 +166,16 @@ final class FormatBar {
         panel = nil
     }
 
-    private func present() {
-        guard let textView, let parent = textView.window, parent.isKeyWindow, textView.selectedRange().length > 0 else { return }
+    /// The bar's own view, for rendering screenshots.
+    var contentView: NSView? { panel?.contentView }
+
+    /// `force` shows it even when the note doesn't have the keyboard (for screenshots).
+    func present(force: Bool = false) {
+        guard let textView, let parent = textView.window, force || parent.isKeyWindow, textView.selectedRange().length > 0 else { return }
         let panel = self.panel ?? make()
         panel.level = parent.level
         panel.sharingType = parent.sharingType
+        panel.appearance = parent.appearance
         refresh()
         place()
         if panel.parent !== parent {
@@ -183,7 +188,7 @@ final class FormatBar {
         Motion.fade(panel, to: 1, duration: 0.12)
     }
 
-    /// Above the first line of the selection, or under it when there's no room above.
+    /// Centred above the first line of the selection, or under it when there's no room above.
     private func place() {
         guard let panel, let textView else { return }
         let sel = textView.selectedRange()
@@ -191,7 +196,7 @@ final class FormatBar {
         guard !line.isEmpty || line.origin != .zero else { return }
         let size = panel.frame.size
         let screen = (NSScreen.screens.first { $0.frame.contains(line.origin) } ?? textView.window?.screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        var x = line.minX
+        var x = line.midX - size.width / 2
         var y = line.maxY + 6
         if y + size.height > screen.maxY { y = line.minY - size.height - 6 }
         x = min(max(x, screen.minX + 4), screen.maxX - size.width - 4)

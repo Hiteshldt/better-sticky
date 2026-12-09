@@ -14,7 +14,7 @@ Free and open source · No account · Nothing leaves your Mac · macOS 14+ · Ap
 [![MIT licence](https://img.shields.io/badge/licence-MIT-9ece6a)](LICENSE)
 [![Support on Ko-fi](https://img.shields.io/badge/♥_Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/hiteshgupta)
 
-<a href="https://macnative.io/apps/better-sticky?utm_source=macnative-badge&utm_medium=referral" target="_blank" rel="noopener"><img src="https://macnative.io/badge?kind=listed&theme=default&slug=better-sticky" alt="Listed on MacNative" width="212" height="58" /></a>
+<a href="https://macnative.io/apps/better-sticky?utm_source=macnative-badge&utm_medium=referral" target="_blank" rel="noopener"><img src="https://macnative.io/badge?kind=listed&theme=dark&slug=better-sticky&small=1&rounded=1" alt="Listed on MacNative" width="168" height="44" /></a>
 
 <br>
 

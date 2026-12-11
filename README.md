@@ -4,7 +4,9 @@
 
 # Better Sticky
 
-**Sticky notes for Mac that stay on top of everything, and tuck into the edge of your screen.**
+**Free sticky notes for Mac that stay on top of everything, and tuck into the edge of your screen.**
+
+An open-source alternative to Apple's Stickies, with checklists, tabs, formatting and daily backups.
 
 Free and open source · No account · Nothing leaves your Mac · macOS 14+ · Apple silicon and Intel
 
